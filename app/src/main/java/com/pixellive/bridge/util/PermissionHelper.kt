@@ -20,7 +20,10 @@ data class PermissionSnapshot(
     val promotedNotificationsGranted: Boolean,
     val notificationListenerEnabled: Boolean,
     val batteryUnrestricted: Boolean,
-    val accessibilityServiceEnabled: Boolean
+    val accessibilityServiceEnabled: Boolean,
+    val smsPermissionGranted: Boolean = false,
+    val calendarPermissionGranted: Boolean = false,
+    val exactAlarmGranted: Boolean = false
 ) {
     val allCoreGranted: Boolean
         get() = postNotificationsGranted &&
@@ -32,12 +35,22 @@ data class PermissionSnapshot(
 object PermissionHelper {
 
     fun snapshot(context: Context): PermissionSnapshot {
+        val am = context.getSystemService(android.app.AlarmManager::class.java)
         return PermissionSnapshot(
             postNotificationsGranted = hasPostNotificationsPermission(context),
             promotedNotificationsGranted = canPostPromotedNotifications(context),
             notificationListenerEnabled = isNotificationListenerEnabled(context),
             batteryUnrestricted = isIgnoringBatteryOptimizations(context),
-            accessibilityServiceEnabled = isAccessibilityServiceEnabled(context)
+            accessibilityServiceEnabled = isAccessibilityServiceEnabled(context),
+            smsPermissionGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_SMS
+            ) == PackageManager.PERMISSION_GRANTED,
+            calendarPermissionGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CALENDAR
+            ) == PackageManager.PERMISSION_GRANTED,
+            exactAlarmGranted = runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
         )
     }
 

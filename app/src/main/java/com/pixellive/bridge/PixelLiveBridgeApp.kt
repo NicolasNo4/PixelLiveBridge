@@ -8,6 +8,8 @@ import com.pixellive.bridge.liveupdate.LiveBridgeCoordinator
 import com.pixellive.bridge.liveupdate.LiveUpdateRenderer
 import com.pixellive.bridge.liveupdate.LiveUpdateSimulator
 import com.pixellive.bridge.shizuku.ShizukuManager
+import com.pixellive.bridge.travel.TripScheduleStore
+import com.pixellive.bridge.travel.TripScheduler
 
 class PixelLiveBridgeApp : Application() {
 
@@ -32,6 +34,12 @@ class PixelLiveBridgeApp : Application() {
     lateinit var shizukuManager: ShizukuManager
         private set
 
+    lateinit var tripStore: TripScheduleStore
+        private set
+
+    lateinit var tripScheduler: TripScheduler
+        private set
+
     override fun onCreate() {
         super.onCreate()
         ruleRepository = RuleRepository(this)
@@ -49,5 +57,12 @@ class PixelLiveBridgeApp : Application() {
             stateStore = stateStore
         )
         shizukuManager = ShizukuManager(this)
+        tripStore = TripScheduleStore(this)
+        tripScheduler = TripScheduler(
+            context = this,
+            tripStore = tripStore,
+            coordinator = coordinator
+        )
+        tripScheduler.evaluateAllTripsAndReschedule()
     }
 }

@@ -29,6 +29,34 @@ class OrderEtaAccessibilityService : AccessibilityService() {
     private var lastArrowCaptureMillis: Long = 0L
     private var lastAmapSnapshot: String = ""
     private var lastDetectedArrowManeuver: NavigationManeuver = NavigationManeuver.UNKNOWN
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var bgPollScheduled = false
+
+    private val bgAmapPollRunnable = object : Runnable {
+        override fun run() {
+            bgPollScheduled = false
+            val app = applicationContext as? PixelLiveBridgeApp ?: return
+            if (!app.ruleRepository.config.value.phase2AccessibilityEnabled) return
+            val hasActiveRealAmapNav = app.stateStore.activeTasks.value.any {
+                it.packageName == TargetPackages.AMAP && !it.isSimulation
+            }
+            if (!hasActiveRealAmapNav) {
+                lastDetectedArrowManeuver = NavigationManeuver.UNKNOWN
+                return
+            }
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            if (pm != null && pm.isInteractive) {
+                scanAllAmapWindows(app, event = null)
+            }
+            scheduleBgAmapPoll()
+        }
+    }
+
+    private fun scheduleBgAmapPoll() {
+        if (bgPollScheduled) return
+        bgPollScheduled = true
+        mainHandler.postDelayed(bgAmapPollRunnable, BG_AMAP_POLL_MS)
+    }
 
     private val orderPackages = setOf(
         TargetPackages.MEITUAN,
@@ -43,11 +71,7 @@ class OrderEtaAccessibilityService : AccessibilityService() {
 
     private val navPageHints = listOf(
         "米后", "公里后", "到达", "左转", "左拐", "右转", "右拐",
-        "直行", "掉头", "调头", "靠左", "靠右", "环岛", "剩余", "分钟"
-    )
-
-    private val directionIdKeywords = listOf(
-        "left", "right", "straight", "uturn", "u_turn", "roundabout", "turn", "arrow", "navi", "hud"
+        "直行", "掉头", "调头", "靠左", "靠右", "环岛", "剩余", "分钟", "公里", "km"
     )
 
     override fun onServiceConnected() {
@@ -65,14 +89,27 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         val app = applicationContext as? PixelLiveBridgeApp ?: return
         if (!app.ruleRepository.config.value.phase2AccessibilityEnabled) return
 
-        // 1. Amap real-time navigation foreground reader (throttled, stops immediately on exit)
+        val hasActiveRealAmapNav = app.stateStore.activeTasks.value.any {
+            it.packageName == TargetPackages.AMAP && !it.isSimulation
+        }
+
+        // 1. Amap real-time navigation reader — works BOTH when Amap is fullscreen AND when user
+        // switches to WeChat/Home while Amap's Floating Window / PiP mini-window is visible!
         if (pkg == TargetPackages.AMAP) {
-            handleAmapNavigationEvent(app, event)
+            if (hasActiveRealAmapNav) {
+                scheduleBgAmapPoll()
+                scanAllAmapWindows(app, event)
+            }
             return
         }
 
-        // Reset arrow cache when leaving Amap
-        lastDetectedArrowManeuver = NavigationManeuver.UNKNOWN
+        if (hasActiveRealAmapNav) {
+            // Keep scanning Amap's Floating Window / PiP while user uses other apps!
+            scheduleBgAmapPoll()
+            scanAllAmapWindows(app, event = null)
+        } else {
+            lastDetectedArrowManeuver = NavigationManeuver.UNKNOWN
+        }
 
         // 2. Delivery / Ride single-shot order page ETA supplement
         if (pkg !in orderPackages) {
@@ -103,23 +140,23 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         app.coordinator.enrichActiveOrderFromPage(pkg, snapshot)
     }
 
-    private fun handleAmapNavigationEvent(app: PixelLiveBridgeApp, event: AccessibilityEvent) {
-        // Only read Amap screen once navigation has actually started (ongoing Amap notification active).
-        // Prevents scraping larger distances on the route-preview screen before departure!
+    private fun scanAllAmapWindows(app: PixelLiveBridgeApp, event: AccessibilityEvent?) {
         val hasActiveRealAmapNav = app.stateStore.activeTasks.value.any {
             it.packageName == TargetPackages.AMAP && !it.isSimulation
         }
         if (!hasActiveRealAmapNav) return
 
         val now = System.currentTimeMillis()
-        val isAnnouncement = event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT
+        val isAnnouncement = event?.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT
         if (!isAnnouncement && (now - lastAmapReadMillis) < AMAP_THROTTLE_MS) return
 
         val collected = LinkedHashSet<String>(96)
         var turnTextBounds: Rect? = null
         var turnArrowImageBounds: Rect? = null
+        var amapFloatingWindowBounds: Rect? = null
+        var amapIsFullscreen = false
 
-        event.text?.forEach { cs ->
+        event?.text?.forEach { cs ->
             val s = cs?.toString()?.trim()
             if (!s.isNullOrEmpty() && s.length <= 120) {
                 collected.add(s)
@@ -128,6 +165,7 @@ class OrderEtaAccessibilityService : AccessibilityService() {
 
         rootInActiveWindow?.let { root ->
             if (root.packageName?.toString() == TargetPackages.AMAP) {
+                amapIsFullscreen = true
                 val found = collectVisibleTextsBounded(root, collected, includeDirectionIds = true, maxNodes = 400)
                 if (found.turnTextBounds != null) turnTextBounds = found.turnTextBounds
                 if (found.turnArrowImageBounds != null) turnArrowImageBounds = found.turnArrowImageBounds
@@ -136,7 +174,12 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         runCatching { windows }.getOrNull()?.forEach { window ->
             val root = window.root ?: return@forEach
             if (root.packageName?.toString() == TargetPackages.AMAP) {
-                val found = collectVisibleTextsBounded(root, collected, includeDirectionIds = true, maxNodes = 200)
+                val wb = Rect()
+                window.getBoundsInScreen(wb)
+                if (!amapIsFullscreen && !wb.isEmpty && wb.width() >= 120 && wb.height() >= 80) {
+                    amapFloatingWindowBounds = wb
+                }
+                val found = collectVisibleTextsBounded(root, collected, includeDirectionIds = true, maxNodes = 250)
                 if (turnTextBounds == null && found.turnTextBounds != null) {
                     turnTextBounds = found.turnTextBounds
                 }
@@ -160,7 +203,6 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         lastAmapReadMillis = now
         lastAmapSnapshot = snapshot
 
-        // Immediately publish with text-parsed maneuver (or cached arrow maneuver)
         val effectiveManeuver = if (textManeuver != NavigationManeuver.UNKNOWN) {
             textManeuver
         } else {
@@ -171,10 +213,8 @@ class OrderEtaAccessibilityService : AccessibilityService() {
             maneuverOverride = effectiveManeuver.takeIf { it != NavigationManeuver.UNKNOWN }
         )
 
-        // Capture throttled foreground screenshot to classify turn arrow AND sample Amap's real
-        // right-side vertical traffic bar (路况光柱) in the exact same frame (<2ms).
-        // Do NOT gate on snapshotChanged so arrow direction self-corrects immediately if route
-        // recalculates or banner expands/collapses while distance text stays "1 km".
+        // Capture throttled screenshot to classify turn arrow (inside fullscreen banner OR floating/PiP window!)
+        // AND sample Amap's right-side vertical traffic bar (when fullscreen).
         val hudThrottle = if (lastDetectedArrowManeuver == NavigationManeuver.UNKNOWN) {
             ARROW_RETRY_THROTTLE_MS
         } else {
@@ -187,7 +227,9 @@ class OrderEtaAccessibilityService : AccessibilityService() {
                 snapshot = snapshot,
                 textManeuver = textManeuver,
                 turnTextBounds = turnTextBounds,
-                turnArrowImageBounds = turnArrowImageBounds
+                turnArrowImageBounds = turnArrowImageBounds,
+                floatingWindowBounds = amapFloatingWindowBounds,
+                scanTrafficBar = amapIsFullscreen
             )
         }
 
@@ -223,7 +265,9 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         snapshot: String,
         textManeuver: NavigationManeuver,
         turnTextBounds: Rect?,
-        turnArrowImageBounds: Rect?
+        turnArrowImageBounds: Rect?,
+        floatingWindowBounds: Rect? = null,
+        scanTrafficBar: Boolean = true
     ) {
         runCatching {
             takeScreenshot(
@@ -244,7 +288,8 @@ class OrderEtaAccessibilityService : AccessibilityService() {
                                         screenWidth = swBitmap.width,
                                         screenHeight = swBitmap.height,
                                         turnTextBounds = turnTextBounds,
-                                        turnArrowImageBounds = turnArrowImageBounds
+                                        turnArrowImageBounds = turnArrowImageBounds,
+                                        floatingWindowBounds = floatingWindowBounds
                                     )
                                     for (region in candidateRegions) {
                                         classified = TurnArrowBitmapClassifier.classifyFromDarkPill(swBitmap, region)
@@ -252,8 +297,12 @@ class OrderEtaAccessibilityService : AccessibilityService() {
                                     }
                                 }
 
-                                val realTrafficSegments = com.pixellive.bridge.engine.AmapTrafficBarExtractor
-                                    .extractFromScreenshot(swBitmap)
+                                val realTrafficSegments = if (scanTrafficBar) {
+                                    com.pixellive.bridge.engine.AmapTrafficBarExtractor
+                                        .extractFromScreenshot(swBitmap)
+                                } else {
+                                    emptyList()
+                                }
 
                                 if (classified != NavigationManeuver.UNKNOWN) {
                                     lastDetectedArrowManeuver = classified
@@ -306,9 +355,15 @@ class OrderEtaAccessibilityService : AccessibilityService() {
         screenWidth: Int,
         screenHeight: Int,
         turnTextBounds: Rect?,
-        turnArrowImageBounds: Rect?
+        turnArrowImageBounds: Rect?,
+        floatingWindowBounds: Rect? = null
     ): List<Rect> {
         val list = mutableListOf<Rect>()
+        // 0. If Amap is currently running in background as a Floating Window / PiP mini-window,
+        // scan inside that exact floating window bounds!
+        if (floatingWindowBounds != null && !floatingWindowBounds.isEmpty) {
+            list.add(floatingWindowBounds)
+        }
         // 1. Direct sibling ImageView inside the turn pill
         if (turnArrowImageBounds != null && turnArrowImageBounds.width() in 24..420 && turnArrowImageBounds.height() in 24..420) {
             list.add(turnArrowImageBounds)
@@ -338,9 +393,17 @@ class OrderEtaAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        mainHandler.removeCallbacks(bgAmapPollRunnable)
+        bgPollScheduled = false
         lastReadWindowSignature = null
         lastAmapSnapshot = ""
         lastDetectedArrowManeuver = NavigationManeuver.UNKNOWN
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(bgAmapPollRunnable)
+        bgPollScheduled = false
+        super.onDestroy()
     }
 
     private data class ScanBoundsResult(
@@ -407,6 +470,7 @@ class OrderEtaAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val AMAP_THROTTLE_MS = 1_000L
+        private const val BG_AMAP_POLL_MS = 1_500L
         private const val ARROW_RETRY_THROTTLE_MS = 1_000L
         private const val ARROW_CAPTURE_THROTTLE_MS = 2_200L
     }

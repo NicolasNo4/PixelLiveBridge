@@ -37,6 +37,7 @@ class RuleEngine(
             AppCategory.NAVIGATION -> parseNavigation(orderKey, input, rule, fullText, nowMillis)
             AppCategory.DELIVERY -> parseDelivery(orderKey, input, rule, fullText, nowMillis)
             AppCategory.RIDE_HAILING -> parseRideHailing(orderKey, input, rule, fullText, nowMillis)
+            AppCategory.TRAIN, AppCategory.FLIGHT -> null
         }?.let { parsed ->
             if (isSimulation) parsed.copy(isSimulation = true) else parsed
         }
@@ -59,6 +60,7 @@ class RuleEngine(
             AppCategory.NAVIGATION -> "${rule.packageName}:nav"
             AppCategory.RIDE_HAILING -> "${rule.packageName}:ride"
             AppCategory.DELIVERY -> "${rule.packageName}:active"
+            AppCategory.TRAIN, AppCategory.FLIGHT -> "${rule.packageName}:trip"
         }
         return if (isSimulation) "sim:$base" else base
     }
@@ -86,6 +88,7 @@ class RuleEngine(
         val turnInstruction = extractRegexFirst(fullText, rule.turnInstructionRegex)
         val maneuverDistance = extractManeuverDistance(fullText, maneuver)
         val remainingDistance = extractRemainingNavDistance(fullText, rule.distanceRegex, maneuverDistance)
+        val remainingDuration = extractCompactNavDuration(fullText)
         val roadName = extractRoadName(fullText)
         val eta = EtaTimeParser.extractEta(
             text = fullText,
@@ -144,24 +147,34 @@ class RuleEngine(
             else -> 0
         }
 
-        // Hero Line 1 (Big Bold Title): Spotlight CORE distance + direction (e.g. "300米 · 左转")
+        // Hero Line 1 (Bold Title): Spotlight CORE distance (e.g. "20 m" / "1 km")
         val title = buildNavTitle(
             maneuver = effectiveManeuver,
             maneuverDistance = maneuverDistance,
             turnInstruction = turnInstruction
         )
 
-        // Line 2 (SubText): Road name only when present; omit duplicate app name
+        // Line 2 (Bold SubText): Upcoming turn road name
         val subText = when {
             !roadName.isNullOrBlank() -> roadName
             isTerminal -> "已到达目的地"
             else -> null
         }
 
-        // Line 3 (ContentText): Pure core telemetry (remaining distance & ETA) — no redundant "进度 XX%" or "正在导航"
+        // Line 3 (ContentText): Clean car-HUD telemetry ("123公里 2时38分 · 18:09到"), no battery or redundant labels
+        val distAndDur = buildList {
+            if (remainingDistance != null) add(remainingDistance.displayText)
+            if (!remainingDuration.isNullOrBlank()) add(remainingDuration)
+        }.joinToString(" ")
+
+        val etaClockShort = eta?.displayLabel
+            ?.removePrefix("预计 ")
+            ?.removePrefix("约")
+            ?.let { if (it.contains(":")) "${it}到" else it }
+
         val contentText = buildList {
-            if (remainingDistance != null) add("剩余 ${remainingDistance.displayText}")
-            if (eta != null) add(eta.displayLabel)
+            if (distAndDur.isNotBlank()) add(distAndDur)
+            if (!etaClockShort.isNullOrBlank()) add(etaClockShort)
             if (isEmpty()) {
                 add("路线引导已开启")
             }
@@ -341,6 +354,20 @@ class RuleEngine(
         }
         if (all.size == 1 && all[0].displayText != maneuverDistance) {
             return all[0]
+        }
+        return null
+    }
+
+    private fun extractCompactNavDuration(text: String): String? {
+        val hm = NAV_HOUR_MIN_REGEX.find(text)
+        if (hm != null) {
+            val h = hm.groupValues[1]
+            val m = hm.groupValues[2]
+            return if (m.isNotBlank()) "${h}时${m}分" else "${h}小时"
+        }
+        val mins = NAV_MINUTES_ONLY_REGEX.find(text)?.groupValues?.getOrNull(1)
+        if (!mins.isNullOrBlank()) {
+            return "${mins}分"
         }
         return null
     }
@@ -596,6 +623,8 @@ class RuleEngine(
             """(?:分钟|小时)\s*(\d+\.?\d*\s*(?:公里|千米|km|米|m))""",
             RegexOption.IGNORE_CASE
         )
+        private val NAV_HOUR_MIN_REGEX = Regex("""(\d{1,2})\s*(?:小时|时)\s*(\d{1,2})?\s*分?""")
+        private val NAV_MINUTES_ONLY_REGEX = Regex("""(?<!\d)(\d{1,3})\s*分钟""")
         private val GENERIC_DISTANCE_REGEX = Regex(
             """(\d+\.?\d*\s*(?:公里|千米|km|米|m))""",
             RegexOption.IGNORE_CASE

@@ -27,7 +27,7 @@ class LiveBridgeNotificationListenerService : NotificationListenerService() {
         // Inspect already-active notifications from target apps upon reconnecting
         runCatching { activeNotifications }
             .getOrNull()
-            ?.filter { it.packageName in TargetPackages.ALL }
+            ?.filter { it.packageName in TargetPackages.ALL_LISTENED }
             ?.forEach { processStatusBarNotification(it) }
     }
 
@@ -41,7 +41,7 @@ class LiveBridgeNotificationListenerService : NotificationListenerService() {
         if (sbn == null) return
         // Never intercept our own notifications to prevent recursion
         if (sbn.packageName == packageName) return
-        if (sbn.packageName !in TargetPackages.ALL) return
+        if (sbn.packageName !in TargetPackages.ALL_LISTENED) return
 
         processStatusBarNotification(sbn)
     }
@@ -90,6 +90,53 @@ class LiveBridgeNotificationListenerService : NotificationListenerService() {
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
 
         val extrasSummary = buildExtrasSummary(sbn, notification, remoteViewTexts)
+
+        // Travel Apps (12306 / 携程 / 航旅纵横 / 飞常准 / 去哪儿): parse ticket & gate/boarding updates
+        // into TripScheduleStore and evaluate T-5h / T-1h two-phase scheduling.
+        if (sbn.packageName in TargetPackages.TRAVEL_ALL) {
+            val combined = (listOf(title, text, subText, bigText, infoText, tickerText) + remoteViewTexts)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+            val outcome = com.pixellive.bridge.travel.TravelTripParser.parseText(
+                rawText = combined,
+                referenceTimeMillis = sbn.postTime,
+                sourceLabel = travelDisplayName(sbn.packageName),
+                sourcePackage = sbn.packageName
+            )
+            val changed = if (outcome != null) {
+                app.tripStore.applyParseOutcome(outcome, System.currentTimeMillis())
+            } else {
+                false
+            }
+            if (changed) {
+                app.tripScheduler.evaluateAllTripsAndReschedule()
+            }
+            val summary = when {
+                outcome == null -> "未包含车次/航班信息（已忽略营销或普通通知）"
+                outcome.cancelledCode != null -> "已识别退票通知，自动移除行程 ${outcome.cancelledCode}"
+                outcome.trip != null -> "已同步行程 ${outcome.trip.code}（出发前5小时自动亮起，最后1小时强提醒）"
+                outcome.partialUpdateCode != null -> "已更新 ${outcome.partialUpdateCode} 检票口/登机口/状态"
+                else -> "行程通知已处理"
+            }
+            app.stateStore.recordLog(
+                timestampMillis = sbn.postTime,
+                packageName = sbn.packageName,
+                appDisplayName = travelDisplayName(sbn.packageName),
+                title = title.ifBlank { remoteViewTexts.firstOrNull().orEmpty() },
+                text = text.ifBlank { remoteViewTexts.drop(1).joinToString(" | ") },
+                subText = subText,
+                bigText = bigText,
+                channelId = notification.channelId,
+                isOngoing = isOngoing,
+                extras = extrasSummary,
+                parseSummary = summary,
+                matched = outcome != null
+            )
+            return
+        }
+
         val rawInput = RawNotificationInput(
             packageName = sbn.packageName,
             notificationKey = sbn.key,
@@ -137,6 +184,15 @@ class LiveBridgeNotificationListenerService : NotificationListenerService() {
         if (result.posted && rule != null && rule.autoHideOriginal) {
             hideOriginalNotification(sbn, rule.hideStrategy, rule.snoozeDurationMinutes)
         }
+    }
+
+    private fun travelDisplayName(pkg: String): String = when (pkg) {
+        TargetPackages.RAILWAY_12306 -> "铁路12306"
+        TargetPackages.CTRIP -> "携程旅行"
+        TargetPackages.UMETRIP -> "航旅纵横"
+        TargetPackages.VARIFLIGHT -> "飞常准"
+        TargetPackages.QUNAR -> "去哪儿"
+        else -> pkg
     }
 
     @Suppress("DEPRECATION")

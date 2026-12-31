@@ -104,15 +104,24 @@ class ShizukuManager(private val context: Context) {
             OrderEtaAccessibilityService::class.java
         ).flattenToString()
 
-        val packagesToWhitelist = listOf(pkg) + TargetPackages.ALL.toList()
+        val packagesToWhitelist = listOf(pkg) + TargetPackages.ALL.toList() + listOf(
+            TargetPackages.RAILWAY_12306,
+            TargetPackages.CTRIP,
+            TargetPackages.UMETRIP
+        )
         val whitelistCmds = packagesToWhitelist.joinToString("; ") { target ->
-            "dumpsys deviceidle whitelist +$target >/dev/null 2>&1 || true"
+            "dumpsys deviceidle whitelist +$target >/dev/null 2>&1 || true; " +
+                "appops set $target RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
+                "appops set $target RUN_IN_BACKGROUND allow 2>/dev/null || true"
         }
 
-        // Preserve any already-enabled accessibility services when appending ours
         val shellScript = buildString {
             append("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true; ")
+            append("appops set $pkg SCHEDULE_EXACT_ALARM allow 2>/dev/null || true; ")
             append("pm grant $pkg android.permission.POST_NOTIFICATIONS 2>/dev/null || true; ")
+            append("pm grant $pkg android.permission.READ_SMS 2>/dev/null || true; ")
+            append("pm grant $pkg android.permission.RECEIVE_SMS 2>/dev/null || true; ")
+            append("pm grant $pkg android.permission.READ_CALENDAR 2>/dev/null || true; ")
             append("cmd notification allow_listener $listenerComponent 2>/dev/null || true; ")
             append("CURR=$(settings get secure enabled_accessibility_services); ")
             append("CLEAN=$(echo \"\$CURR\" | tr ':' '\\n' | grep -v \"^$a11yComponent\$\" | grep -v '^null\$' | grep -v '^\$' | paste -sd ':' -); ")
@@ -124,6 +133,8 @@ class ShizukuManager(private val context: Context) {
             append("  settings put secure enabled_accessibility_services \"\$CLEAN:$a11yComponent\"; ")
             append("fi; ")
             append("settings put secure accessibility_enabled 1; ")
+            append("appops set com.autonavi.minimap SYSTEM_ALERT_WINDOW allow 2>/dev/null || true; ")
+            append("appops set com.autonavi.minimap PICTURE_IN_PICTURE allow 2>/dev/null || true; ")
             append(whitelistCmds)
             append("; echo OK")
         }
@@ -132,7 +143,7 @@ class ShizukuManager(private val context: Context) {
         execResult.fold(
             onSuccess = { out ->
                 if (out.contains("OK")) {
-                    Result.success("已通过 Shizuku 自动放行受限设置、通知读取、高德无障碍同步及 5 款应用电池白名单")
+                    Result.success("已通过 Shizuku 自动放行受限设置、通知读取、高德无障碍、12306/携程短信与日历识别、精确闹钟及电池白名单")
                 } else {
                     Result.success("Shizuku 执行完成：$out")
                 }

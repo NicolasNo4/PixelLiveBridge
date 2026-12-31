@@ -9,8 +9,45 @@ import java.util.Locale
 enum class AppCategory {
     NAVIGATION,
     DELIVERY,
-    RIDE_HAILING
+    RIDE_HAILING,
+    TRAIN,
+    FLIGHT
 }
+
+@Serializable
+enum class TripType {
+    TRAIN,
+    FLIGHT
+}
+
+enum class TripUrgencyPhase {
+    DORMANT,       // > 5 hours before departure (not shown in notification shade)
+    PRE_DEPARTURE, // 5h .. 1h before departure (calm detailed blue card)
+    FINAL_HOUR,    // 1h .. 20m before departure (prominent amber gate/boarding card + countdown pill)
+    LAST_CALL,     // <= 20m before departure (urgent crimson sprint card + countdown pill)
+    DEPARTED       // > 15m past departure (auto-cleared)
+}
+
+@Serializable
+data class ScheduledTrip(
+    val id: String,
+    val type: TripType,
+    val code: String,               // e.g. "G123" or "CA1501"
+    val sourceLabel: String,        // e.g. "铁路12306" / "携程旅行" / "短信识别" / "日历同步"
+    val sourcePackage: String,      // Launch target when tapping card (12306 / Ctrip)
+    val departureTimeMillis: Long,
+    val arrivalTimeMillis: Long? = null,
+    val origin: String,             // e.g. "北京南站" or "首都T3"
+    val destination: String? = null,// e.g. "上海虹桥" or "虹桥T2"
+    val terminal: String? = null,   // e.g. "T3"
+    val gate: String? = null,       // 检票口 "B12" or 登机口 "C23"
+    val checkInCounter: String? = null, // 值机柜台 "H岛"
+    val seat: String? = null,       // "05车08F" or "18A"
+    val statusNote: String? = null, // e.g. "正在检票" / "正在登机" / "预计延误20分钟"
+    val isCancelled: Boolean = false,
+    val urgentAlertFired: Boolean = false,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
 
 @Serializable
 enum class HideStrategy {
@@ -145,6 +182,9 @@ data class ParsedLiveUpdate(
     val segmentLengths: List<Int>,
     val pointPositions: List<Int>,
     val trafficSegments: List<TrafficSegment> = emptyList(),
+    val gateCode: String? = null,
+    val tripUrgencyPhase: TripUrgencyPhase? = null,
+    val useUrgentAlertChannel: Boolean = false,
     val autoCancelDelaySeconds: Int = 0,
     val isTerminal: Boolean = false,
     val isSimulation: Boolean = false

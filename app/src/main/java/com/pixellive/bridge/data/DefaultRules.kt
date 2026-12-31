@@ -12,7 +12,15 @@ object TargetPackages {
     const val ELEME = "me.ele"
     const val DIDI = "com.sdu.didi.psnger"
 
+    const val RAILWAY_12306 = "com.MobileTicket"
+    const val CTRIP = "ctrip.android.view"
+    const val UMETRIP = "com.umetrip.android.msky.app"
+    const val VARIFLIGHT = "com.veryzhun.pro"
+    const val QUNAR = "com.Qunar"
+
     val ALL = setOf(AMAP, MEITUAN, ELEME, DIDI)
+    val TRAVEL_ALL = setOf(RAILWAY_12306, CTRIP, UMETRIP, VARIFLIGHT, QUNAR)
+    val ALL_LISTENED = ALL + TRAVEL_ALL
 }
 
 object DefaultRules {

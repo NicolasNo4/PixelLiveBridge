@@ -40,24 +40,41 @@ class LiveUpdateRenderer(private val context: Context) {
     }
 
     fun ensureNotificationChannel() {
-        val existing = notificationManager.getNotificationChannel(CHANNEL_ID)
-        if (existing != null) return
-
-        // Silent IMPORTANCE_HIGH channel with VISIBILITY_PUBLIC ensures full Live Update display
-        // on Lock Screen, AOD, status bar pill, and notification shade without sound/vibration spam.
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "将高德、美团、饿了么、滴滴进度转译为 Android 16 原生实况通知（支持锁屏与下拉栏同步显示）"
-            setSound(null, null)
-            enableVibration(false)
-            enableLights(false)
-            setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        if (notificationManager.getNotificationChannel(CHANNEL_ID) == null) {
+            // Silent IMPORTANCE_HIGH channel with VISIBILITY_PUBLIC ensures full Live Update display
+            // on Lock Screen, AOD, status bar pill, and notification shade without sound/vibration spam.
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "将高德、美团、饿了么、滴滴与行程进度转译为 Android 16 原生实况通知（锁屏与下拉栏同步）"
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(channel)
         }
-        notificationManager.createNotificationChannel(channel)
+
+        if (notificationManager.getNotificationChannel(URGENT_TRAVEL_CHANNEL_ID) == null) {
+            // Urgent last-hour channel for 12306 train & flight boarding: single gentle vibration + heads-up
+            // when crossing into the final 1 hour before departure.
+            val urgentChannel = NotificationChannel(
+                URGENT_TRAVEL_CHANNEL_ID,
+                URGENT_TRAVEL_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "火车/航班出发前最后 1 小时高醒目检票/登机提醒（仅切换阶段时轻提醒一次）"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 180, 120, 180)
+                enableLights(true)
+                setShowBadge(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(urgentChannel)
+        }
     }
 
     fun canPostPromotedNotifications(): Boolean {
@@ -93,8 +110,7 @@ class LiveUpdateRenderer(private val context: Context) {
         val deleteIntent = buildDeleteIntent(parsed, notificationId)
 
         // Build identical publicVersion so Lock Screen ALWAYS displays the exact same full
-        // Live Update card (turn arrow / giant license plate / thick progress bar) even when
-        // Android's "hide sensitive content on lock screen" setting is enabled.
+        // Live Update card even when Android's "hide sensitive content on lock screen" is enabled.
         val publicVersion = buildStyledNotification(
             parsed = parsed,
             brandColor = brandColor,
@@ -139,24 +155,24 @@ class LiveUpdateRenderer(private val context: Context) {
         publicVersion: Notification?
     ): Notification {
         val progressStyle = buildProgressStyle(parsed, brandColor)
-
         val styledTitle = formatHeroTitle(parsed)
+        val channelId = if (parsed.useUrgentAlertChannel) URGENT_TRAVEL_CHANNEL_ID else CHANNEL_ID
 
-        val builder = Notification.Builder(context, CHANNEL_ID)
+        val builder = Notification.Builder(context, channelId)
             .setSmallIcon(smallIconRes)
             .setLargeIcon(largeIcon)
             .setContentTitle(styledTitle)
             .setContentText(parsed.contentText)
             .setCategory(
-                if (parsed.category == AppCategory.NAVIGATION) {
-                    Notification.CATEGORY_NAVIGATION
-                } else {
-                    Notification.CATEGORY_PROGRESS
+                when (parsed.category) {
+                    AppCategory.NAVIGATION -> Notification.CATEGORY_NAVIGATION
+                    AppCategory.TRAIN, AppCategory.FLIGHT -> Notification.CATEGORY_EVENT
+                    else -> Notification.CATEGORY_PROGRESS
                 }
             )
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(!parsed.useUrgentAlertChannel)
             .setColorized(false)
             .setGroupSummary(false)
             .setColor(brandColor)
@@ -169,7 +185,10 @@ class LiveUpdateRenderer(private val context: Context) {
         }
 
         if (!parsed.subText.isNullOrBlank()) {
-            val subTextVal: CharSequence = if (parsed.category == AppCategory.NAVIGATION) {
+            val shouldBoldSub = parsed.category == AppCategory.NAVIGATION ||
+                parsed.category == AppCategory.TRAIN ||
+                parsed.category == AppCategory.FLIGHT
+            val subTextVal: CharSequence = if (shouldBoldSub) {
                 SpannableString(parsed.subText).apply {
                     setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
@@ -193,6 +212,7 @@ class LiveUpdateRenderer(private val context: Context) {
             builder.setShowWhen(false)
             builder.setShortCriticalText(navChipDistance)
         } else if (showCountdown && parsed.etaMillis != null) {
+            // Live system countdown pill (used for Delivery/Didi >2m and Train/Flight FINAL HOUR!)
             builder.setShowWhen(true)
             builder.setWhen(parsed.etaMillis)
         } else {
@@ -238,6 +258,40 @@ class LiveUpdateRenderer(private val context: Context) {
                     .setColor(walkingBlue)
             )
             startDotColor = walkingBlue
+        } else if (parsed.category == AppCategory.TRAIN || parsed.category == AppCategory.FLIGHT) {
+            when (parsed.tripUrgencyPhase) {
+                com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL -> {
+                    val crimson = Color.parseColor("#FF1744")
+                    segments = listOf(
+                        Notification.ProgressStyle.Segment(100)
+                            .setId(1)
+                            .setColor(crimson)
+                    )
+                    startDotColor = crimson
+                }
+                com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR -> {
+                    val amber = Color.parseColor("#FF6D00")
+                    val crimson = Color.parseColor("#FF1744")
+                    segments = listOf(
+                        Notification.ProgressStyle.Segment(80).setId(1).setColor(amber),
+                        Notification.ProgressStyle.Segment(20).setId(2).setColor(crimson)
+                    )
+                    startDotColor = amber
+                }
+                else -> {
+                    val calmBlue = if (parsed.category == AppCategory.TRAIN) {
+                        Color.parseColor("#1D63DC")
+                    } else {
+                        Color.parseColor("#0284C7")
+                    }
+                    segments = listOf(
+                        Notification.ProgressStyle.Segment(100)
+                            .setId(1)
+                            .setColor(calmBlue)
+                    )
+                    startDotColor = calmBlue
+                }
+            }
         } else if (parsed.category == AppCategory.DELIVERY || parsed.category == AppCategory.RIDE_HAILING) {
             // Clean continuous high-saturation brand bar for Meituan, Ele.me, and Didi
             val barColor = if (parsed.isTerminal) smoothGreen else brandColor
@@ -353,8 +407,10 @@ class LiveUpdateRenderer(private val context: Context) {
                 Color.parseColor("#FF1744"), // 高饱和拥堵红
                 Color.parseColor("#00C853")  // 高饱和畅通绿
             )
-            AppCategory.DELIVERY -> listOf(brandColor)
-            AppCategory.RIDE_HAILING -> listOf(brandColor)
+            AppCategory.DELIVERY,
+            AppCategory.RIDE_HAILING,
+            AppCategory.TRAIN,
+            AppCategory.FLIGHT -> listOf(brandColor)
         }
     }
 
@@ -421,6 +477,8 @@ class LiveUpdateRenderer(private val context: Context) {
     companion object {
         const val CHANNEL_ID = "pixel_live_bridge_updates_v2"
         const val CHANNEL_NAME = "实况通知桥接 (锁屏与下拉栏)"
+        const val URGENT_TRAVEL_CHANNEL_ID = "pixel_live_bridge_travel_urgent_v1"
+        const val URGENT_TRAVEL_CHANNEL_NAME = "火车/航班最后1小时紧急提醒"
         private const val NOTIFICATION_ID_BASE = 36_000
         private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
 

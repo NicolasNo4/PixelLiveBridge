@@ -87,6 +87,7 @@ private fun PixelLiveBridgeRoot(
     val simulationStatus by viewModel.simulationStatus.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
     val shizukuBusy by viewModel.shizukuBusy.collectAsStateWithLifecycle()
+    val scheduledTrips by viewModel.scheduledTrips.collectAsStateWithLifecycle()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val currentTab = BridgeTab.entries[selectedTabIndex]
@@ -94,6 +95,19 @@ private fun PixelLiveBridgeRoot(
     // Auto-refresh permission checklist every time user returns from system settings
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshPermissions()
+    }
+
+    val showMessage: (String) -> Unit = { msg ->
+        scope.launch {
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val travelPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissions()
+        viewModel.scanTripsFromDevice(onResult = showMessage)
     }
 
     val postNotificationLauncher = rememberLauncherForActivityResult(
@@ -111,12 +125,6 @@ private fun PixelLiveBridgeRoot(
                     PermissionHelper.openAppNotificationSettings(context, context.packageName)
                 }
             }
-        }
-    }
-
-    val showMessage: (String) -> Unit = { msg ->
-        scope.launch {
-            snackbarHostState.showSnackbar(msg)
         }
     }
 
@@ -172,6 +180,7 @@ private fun PixelLiveBridgeRoot(
                 shizukuState = shizukuState,
                 shizukuBusy = shizukuBusy,
                 activeTasks = activeTasks,
+                scheduledTrips = scheduledTrips,
                 simulationStatus = simulationStatus,
                 onRequestPostNotificationPermission = {
                     postNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -179,6 +188,34 @@ private fun PixelLiveBridgeRoot(
                 onRequestShizukuPermission = viewModel::requestShizukuPermission,
                 onRunShizukuAutoConfigure = {
                     viewModel.runShizukuAutoConfigure(onResult = showMessage)
+                },
+                onScanDeviceTrips = {
+                    if (!permissions.smsPermissionGranted || !permissions.calendarPermissionGranted) {
+                        travelPermissionsLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_SMS,
+                                Manifest.permission.RECEIVE_SMS,
+                                Manifest.permission.READ_CALENDAR
+                            )
+                        )
+                    } else {
+                        viewModel.scanTripsFromDevice(onResult = showMessage)
+                    }
+                },
+                onImportTripText = { text ->
+                    viewModel.importTripFromText(text, onResult = showMessage)
+                },
+                onDeleteTrip = viewModel::deleteScheduledTrip,
+                onPreviewTrip = { trip, urgent ->
+                    if (!permissions.promotedNotificationsGranted) {
+                        promptPromotionSettings()
+                    } else {
+                        viewModel.previewScheduledTrip(trip, urgent)
+                        showMessage(
+                            if (urgent) "已推送「最后1小时强提醒」预览到状态栏与锁屏"
+                            else "已推送「出发前5小时详情」预览到状态栏与锁屏"
+                        )
+                    }
                 },
                 onStartSimulation = { scenario ->
                     if (!permissions.postNotificationsGranted) {

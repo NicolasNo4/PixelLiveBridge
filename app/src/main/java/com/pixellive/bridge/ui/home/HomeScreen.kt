@@ -88,16 +88,32 @@ fun HomeScreen(
     shizukuState: ShizukuState,
     shizukuBusy: Boolean,
     activeTasks: List<ActiveLiveTask>,
+    scheduledTrips: List<com.pixellive.bridge.data.model.ScheduledTrip>,
     simulationStatus: SimulationStatus,
     onRequestPostNotificationPermission: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
     onRunShizukuAutoConfigure: () -> Unit,
+    onScanDeviceTrips: () -> Unit,
+    onImportTripText: (String) -> Unit,
+    onDeleteTrip: (com.pixellive.bridge.data.model.ScheduledTrip) -> Unit,
+    onPreviewTrip: (com.pixellive.bridge.data.model.ScheduledTrip, Boolean) -> Unit,
     onStartSimulation: (SimulationScenario) -> Unit,
     onStopSimulation: () -> Unit,
     onCancelTask: (orderKey: String, packageName: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showPasteTripDialog by rememberSaveable { mutableStateOf(false) }
+
+    if (showPasteTripDialog) {
+        PasteTripImportDialog(
+            onDismiss = { showPasteTripDialog = false },
+            onConfirm = { raw ->
+                showPasteTripDialog = false
+                onImportTripText(raw)
+            }
+        )
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -171,12 +187,25 @@ fun HomeScreen(
             )
         }
 
-        // 2. 一键模拟测试区
+        // 2. 一键模拟测试区（含 12306 高铁 & 携程航班两阶段模拟）
         item(key = "simulator_card") {
             SimulatorCard(
                 simulationStatus = simulationStatus,
                 onStartSimulation = onStartSimulation,
                 onStopSimulation = onStopSimulation
+            )
+        }
+
+        // 2.5 12306 火车票 · 携程/航司航班定时实况卡片（T-5h 静默显示详细，T-1h 切换高醒目提醒）
+        item(key = "travel_schedule_card") {
+            TravelScheduleCard(
+                trips = scheduledTrips,
+                smsGranted = permissions.smsPermissionGranted,
+                calendarGranted = permissions.calendarPermissionGranted,
+                onScanDeviceTrips = onScanDeviceTrips,
+                onOpenPasteDialog = { showPasteTripDialog = true },
+                onDeleteTrip = onDeleteTrip,
+                onPreviewTrip = onPreviewTrip
             )
         }
 
@@ -636,6 +665,26 @@ private fun SimulatorCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SimScenarioButton(
+                    label = "12306高铁",
+                    icon = Icons.Rounded.Navigation,
+                    accent = Color(0xFF1D63DC),
+                    onClick = { onStartSimulation(SimulationScenario.TRAIN_12306) },
+                    modifier = Modifier.weight(1f)
+                )
+                SimScenarioButton(
+                    label = "携程航班",
+                    icon = Icons.Rounded.Navigation,
+                    accent = Color(0xFF0284C7),
+                    onClick = { onStartSimulation(SimulationScenario.FLIGHT_CTRIP) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -704,6 +753,8 @@ private fun ActiveLiveTaskCard(
         AppCategory.NAVIGATION -> Icons.Rounded.Navigation
         AppCategory.DELIVERY -> Icons.Rounded.DeliveryDining
         AppCategory.RIDE_HAILING -> Icons.Rounded.DirectionsCar
+        AppCategory.TRAIN -> Icons.Rounded.Navigation
+        AppCategory.FLIGHT -> Icons.Rounded.Navigation
     }
     val hasCountdown = EtaTimeParser.shouldShowPillCountdown(task.etaMillis, System.currentTimeMillis())
 
@@ -952,3 +1003,231 @@ private fun PixelSystemTipsCard() {
         }
     }
 }
+
+@Composable
+private fun TravelScheduleCard(
+    trips: List<com.pixellive.bridge.data.model.ScheduledTrip>,
+    smsGranted: Boolean,
+    calendarGranted: Boolean,
+    onScanDeviceTrips: () -> Unit,
+    onOpenPasteDialog: () -> Unit,
+    onDeleteTrip: (com.pixellive.bridge.data.model.ScheduledTrip) -> Unit,
+    onPreviewTrip: (com.pixellive.bridge.data.model.ScheduledTrip, Boolean) -> Unit
+) {
+    val dateFmt = java.text.SimpleDateFormat("MM月dd日 HH:mm", java.util.Locale.getDefault())
+
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "12306 车票 · 航班出行（含携程）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "自动捕获短信/日历/App通知：出发前 5h 显示详情，最后 1h 切换高醒目检票/登机强提醒",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onScanDeviceTrips,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (smsGranted || calendarGranted) "扫描短信/日历" else "授权并扫描短信",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onOpenPasteDialog,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "粘贴短信导入",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (trips.isEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "暂无待出行行程。买票收到 12306/携程/航司短信后会自动入库，平时不打扰，发车/起飞前 5 小时自动亮起。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Spacer(modifier = Modifier.height(12.dp))
+                trips.forEachIndexed { index, trip ->
+                    if (index > 0) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                    val phase = com.pixellive.bridge.travel.TripScheduler.computePhase(
+                        trip.departureTimeMillis,
+                        System.currentTimeMillis()
+                    )
+                    val phaseLabel = when (phase) {
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.DORMANT -> "待唤醒 (T-5h)"
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.PRE_DEPARTURE -> "备行详情中"
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR -> "最后1h强提醒"
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL -> "紧急登车/登机"
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.DEPARTED -> "已出发"
+                    }
+                    val phaseColor = when (phase) {
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR -> Color(0xFFEA580C)
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL -> Color(0xFFDC2626)
+                        com.pixellive.bridge.data.model.TripUrgencyPhase.PRE_DEPARTURE -> Color(0xFF1D63DC)
+                        else -> MaterialTheme.colorScheme.secondary
+                    }
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${if (trip.type == com.pixellive.bridge.data.model.TripType.TRAIN) "🚄" else "✈️"} ${trip.code}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = phaseColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = phaseLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = phaseColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                val route = if (!trip.destination.isNullOrBlank()) {
+                                    "${trip.origin} → ${trip.destination}"
+                                } else {
+                                    trip.origin
+                                }
+                                val details = buildList {
+                                    add(dateFmt.format(java.util.Date(trip.departureTimeMillis)))
+                                    add(route)
+                                    if (!trip.gate.isNullOrBlank()) {
+                                        add(if (trip.type == com.pixellive.bridge.data.model.TripType.TRAIN) "检票口${trip.gate}" else "登机口${trip.gate}")
+                                    }
+                                    if (!trip.seat.isNullOrBlank()) add(trip.seat)
+                                }.joinToString(" · ")
+                                Text(
+                                    text = details,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDeleteTrip(trip) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "删除行程",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            AssistChip(
+                                onClick = { onPreviewTrip(trip, false) },
+                                label = { Text("预览 5h 详情卡") }
+                            )
+                            AssistChip(
+                                onClick = { onPreviewTrip(trip, true) },
+                                label = { Text("预览 1h 强提醒") }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PasteTripImportDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var text by rememberSaveable { mutableStateOf("") }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("粘贴 12306 / 携程短信识别") },
+        text = {
+            Column {
+                Text(
+                    text = "粘贴 12306 火车票或携程/航司出票短信，自动提取车次/航班、时间、座位和检票/登机口：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("例：【铁路12306】您已购12月31日G123次05车08F号北京南站14:30开，检票口B12") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                        val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        if (clip.isNotBlank()) text = clip
+                    }
+                ) {
+                    Text("一键读取剪贴板")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (text.isNotBlank()) onConfirm(text) },
+                enabled = text.isNotBlank()
+            ) {
+                Text("识别并加入定时")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+

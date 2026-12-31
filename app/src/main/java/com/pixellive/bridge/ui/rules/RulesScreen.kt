@@ -249,6 +249,8 @@ private fun AppRuleCard(
         AppCategory.NAVIGATION -> Icons.Rounded.Navigation
         AppCategory.DELIVERY -> Icons.Rounded.DeliveryDining
         AppCategory.RIDE_HAILING -> Icons.Rounded.DirectionsCar
+        AppCategory.TRAIN -> Icons.Rounded.Navigation
+        AppCategory.FLIGHT -> Icons.Rounded.Navigation
     }
 
     Card(

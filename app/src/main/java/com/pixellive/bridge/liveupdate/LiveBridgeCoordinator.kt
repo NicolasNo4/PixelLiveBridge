@@ -143,10 +143,68 @@ class LiveBridgeCoordinator(
         }
 
         val result = publishParsedUpdate(parsed, cachedIntent, nowMillis)
-        if (!isSimulation && parsed.category == AppCategory.NAVIGATION && result.posted) {
-            ensureNavWatchdogRunning(parsed.orderKey, parsed.packageName)
+        if (!isSimulation && result.posted) {
+            if (parsed.category == AppCategory.NAVIGATION) {
+                ensureNavWatchdogRunning(parsed.orderKey, parsed.packageName)
+            } else if ((parsed.category == AppCategory.DELIVERY || parsed.category == AppCategory.RIDE_HAILING) &&
+                !parsed.isTerminal && parsed.etaMillis != null
+            ) {
+                startOrderEtaProgressTicker(parsed, nowMillis)
+            }
         }
         return result
+    }
+
+    private val orderTickerJobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * Keeps Delivery (Meituan/Ele.me) and Ride-Hailing (Didi) Live Updates smoothly advancing
+     * in the background and on Lock Screen between cloud push notifications using the real ETA.
+     */
+    private fun startOrderEtaProgressTicker(initialParsed: ParsedLiveUpdate, startedAtMillis: Long) {
+        orderTickerJobs.remove(initialParsed.orderKey)?.cancel()
+        val etaMs = initialParsed.etaMillis ?: return
+        if (etaMs <= startedAtMillis + 60_000L) return
+
+        val ceilingProgress = when {
+            initialParsed.category == AppCategory.DELIVERY && initialParsed.progress < 45 -> 44
+            initialParsed.category == AppCategory.DELIVERY && initialParsed.progress < 75 -> 74
+            initialParsed.category == AppCategory.DELIVERY -> 96
+            initialParsed.category == AppCategory.RIDE_HAILING && initialParsed.progress < 45 -> 44
+            initialParsed.category == AppCategory.RIDE_HAILING && initialParsed.progress < 70 -> 69
+            else -> 96
+        }
+
+        orderTickerJobs[initialParsed.orderKey] = scope.launch {
+            while (true) {
+                delay(45_000L)
+                val active = stateStore.activeTasks.value.firstOrNull { it.orderKey == initialParsed.orderKey }
+                    ?: break
+                if (active.progress >= 100) break
+                val latest = stateStore.getLatestParsed(initialParsed.packageName)
+                if (latest == null || latest.orderKey != initialParsed.orderKey || latest.isTerminal) break
+                if (latest.stageId != initialParsed.stageId) break
+
+                val now = System.currentTimeMillis()
+                if (now >= etaMs) break
+
+                val frac = ((now - startedAtMillis).toDouble() / (etaMs - startedAtMillis).toDouble())
+                    .coerceIn(0.0, 0.95)
+                val interpolated = (initialParsed.progress + (ceilingProgress - initialParsed.progress) * frac)
+                    .toInt()
+                    .coerceIn(initialParsed.progress, ceilingProgress)
+
+                if (interpolated > latest.progress) {
+                    val ticked = latest.copy(progress = interpolated)
+                    publishParsedUpdate(
+                        parsed = ticked,
+                        originalContentIntent = stateStore.getOriginalContentIntent(ticked.orderKey),
+                        nowMillis = now
+                    )
+                }
+            }
+            orderTickerJobs.remove(initialParsed.orderKey)
+        }
     }
 
     /**
@@ -283,6 +341,25 @@ class LiveBridgeCoordinator(
     }
 
     /**
+     * Publishes a scheduled 12306 train or Ctrip/airline flight Live Update (T-5h detailed blue card,
+     * escalating to prominent amber/crimson gate & countdown card in the last 1 hour).
+     */
+    fun publishScheduledTripUpdate(
+        parsed: ParsedLiveUpdate,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!parsed.isSimulation && stateStore.isSuppressedForStage(parsed.orderKey, parsed.stageSignature)) {
+            return false
+        }
+        val result = publishParsedUpdate(
+            parsed = parsed,
+            originalContentIntent = null,
+            nowMillis = nowMillis
+        )
+        return result.posted
+    }
+
+    /**
      * Lightweight watchdog active ONLY while a real navigation Live Update is on screen.
      * Checks every 2.5s whether Amap still has an active ongoing notification; if Amap closed
      * navigation (or was force-stopped), immediately clears the Live Update & status bar pill.
@@ -290,6 +367,7 @@ class LiveBridgeCoordinator(
     private fun ensureNavWatchdogRunning(orderKey: String, packageName: String) {
         if (navWatchdogJob?.isActive == true) return
         navWatchdogJob = scope.launch {
+            var lastLockTickMillis = 0L
             while (true) {
                 delay(2_500L)
                 val stillActiveInStore = stateStore.activeTasks.value.any { it.orderKey == orderKey }
@@ -299,6 +377,45 @@ class LiveBridgeCoordinator(
                 if (check != null && !check(packageName)) {
                     manualCancelTask(orderKey, packageName)
                     break
+                }
+
+                // When locked or in background without floating window, smoothly keep ETA countdown
+                // & route progress bar alive every 30s based on the real captured ETA timestamp.
+                val now = System.currentTimeMillis()
+                val cached = lastRichNavUpdate
+                if (cached != null && !cached.second.isTerminal &&
+                    (now - cached.first) >= 25_000L &&
+                    (now - lastLockTickMillis) >= 30_000L
+                ) {
+                    val etaMs = cached.second.etaMillis
+                    if (etaMs != null && etaMs > now) {
+                        val remMin = ((etaMs - now) / 60_000L).coerceAtLeast(1L)
+                        val durLabel = if (remMin >= 60) {
+                            "${remMin / 60}时${remMin % 60}分"
+                        } else {
+                            "${remMin}分"
+                        }
+                        val totalSpan = (etaMs - cached.first).coerceAtLeast(60_000L)
+                        val elapsedFrac = ((now - cached.first).toDouble() / totalSpan.toDouble()).coerceIn(0.0, 0.95)
+                        val baseProg = cached.second.progress.coerceIn(0, 95)
+                        val smoothProg = (baseProg + (98 - baseProg) * elapsedFrac).toInt().coerceIn(baseProg, 98)
+                        val etaClock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                            .format(java.util.Date(etaMs))
+                        val ticked = cached.second.copy(
+                            progress = smoothProg,
+                            contentText = buildList {
+                                if (!cached.second.distanceText.isNullOrBlank()) add(cached.second.distanceText)
+                                add(durLabel)
+                                add("${etaClock}到")
+                            }.joinToString(" · ")
+                        )
+                        publishParsedUpdate(
+                            parsed = ticked,
+                            originalContentIntent = stateStore.getOriginalContentIntent(orderKey),
+                            nowMillis = now
+                        )
+                        lastLockTickMillis = now
+                    }
                 }
             }
             navWatchdogJob = null
@@ -396,11 +513,13 @@ class LiveBridgeCoordinator(
     fun handleUserDismissed(orderKey: String, stageSignature: String) {
         stateStore.markDismissed(orderKey, stageSignature)
         cancelScheduledAutoCancel(orderKey)
+        orderTickerJobs.remove(orderKey)?.cancel()
         stateStore.removeActiveTask(orderKey)
     }
 
     fun manualCancelTask(orderKey: String, packageName: String) {
         cancelScheduledAutoCancel(orderKey)
+        orderTickerJobs.remove(orderKey)?.cancel()
         renderer.cancelLiveUpdate(orderKey)
         stateStore.removeActiveTask(orderKey)
         stateStore.clearDismissal(orderKey)

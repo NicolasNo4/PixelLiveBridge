@@ -336,5 +336,73 @@ class RuleEngineTest {
         assertNotNull(nav)
         assertEquals("攀高路", nav!!.roadName)
         assertEquals("攀高路", nav.subText)
+        assertTrue(nav.contentText.contains("18.4公里"))
+        assertTrue(nav.contentText.contains("33分"))
+        assertTrue(nav.contentText.contains("14:24到"))
+    }
+
+    @Test
+    fun travelTripParser_parses12306TrainAndCtripFlight_andTwoPhaseUrgency() {
+        val now = timeAt(10, 0)
+
+        // 1. 12306 Train ticket SMS (4.5 hours before departure -> PRE_DEPARTURE)
+        val trainSms = "【铁路12306】订单EA1234567，您已购12月30日G123次05车08F号北京南站14:30开，检票口B12，请持有效证件乘车。"
+        val trainRes = com.pixellive.bridge.travel.TravelTripParser.parseText(trainSms, now, timeZone = tz)
+        assertNotNull(trainRes?.trip)
+        val train = trainRes!!.trip!!
+        assertEquals(com.pixellive.bridge.data.model.TripType.TRAIN, train.type)
+        assertEquals("G123", train.code)
+        assertEquals("5车08F号", train.seat)
+        assertEquals("B12", train.gate)
+        assertEquals("北京南站", train.origin)
+        assertEquals(timeAt(14, 30), train.departureTimeMillis)
+
+        // Verify phase thresholds: >5h DORMANT, 5h..1h PRE_DEPARTURE, 1h..20m FINAL_HOUR, <=20m LAST_CALL
+        assertEquals(
+            com.pixellive.bridge.data.model.TripUrgencyPhase.DORMANT,
+            com.pixellive.bridge.travel.TripScheduler.computePhase(train.departureTimeMillis, timeAt(9, 0))
+        )
+        assertEquals(
+            com.pixellive.bridge.data.model.TripUrgencyPhase.PRE_DEPARTURE,
+            com.pixellive.bridge.travel.TripScheduler.computePhase(train.departureTimeMillis, timeAt(10, 0))
+        )
+        assertEquals(
+            com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR,
+            com.pixellive.bridge.travel.TripScheduler.computePhase(train.departureTimeMillis, timeAt(13, 45))
+        )
+        assertEquals(
+            com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL,
+            com.pixellive.bridge.travel.TripScheduler.computePhase(train.departureTimeMillis, timeAt(14, 15))
+        )
+
+        // 2. Ctrip Flight SMS
+        val flightSms = "【携程】您预订的12月30日 国航CA1501 首都机场T3 15:20起飞 → 虹桥机场T2 17:35到达，已出票，值机柜台H岛，登机口C23，座位18A。"
+        val flightRes = com.pixellive.bridge.travel.TravelTripParser.parseText(flightSms, now, timeZone = tz)
+        assertNotNull(flightRes?.trip)
+        val flight = flightRes!!.trip!!
+        assertEquals(com.pixellive.bridge.data.model.TripType.FLIGHT, flight.type)
+        assertEquals("CA1501", flight.code)
+        assertEquals("T3", flight.terminal)
+        assertEquals("C23", flight.gate)
+        assertEquals("H岛", flight.checkInCounter)
+        assertEquals("18A", flight.seat)
+        assertEquals(timeAt(15, 20), flight.departureTimeMillis)
+
+        // Verify urgent last-hour Live Update puts Gate FIRST and enables countdown pill
+        val urgentUpdate = com.pixellive.bridge.travel.TripScheduler.buildTripLiveUpdate(
+            trip = flight,
+            phase = com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR,
+            nowMillis = timeAt(14, 35),
+            isFirstUrgentTransition = true,
+            timeZone = tz
+        )
+        assertTrue(urgentUpdate.title.startsWith("登机口 C23"))
+        assertTrue(urgentUpdate.useUrgentAlertChannel)
+        assertEquals(flight.departureTimeMillis, urgentUpdate.etaMillis)
+
+        // 3. Refund SMS cancels ticket
+        val refundSms = "【铁路12306】您购买的12月30日G123次列车已退票成功，票款将原路退回。"
+        val refundRes = com.pixellive.bridge.travel.TravelTripParser.parseText(refundSms, now, timeZone = tz)
+        assertEquals("G123", refundRes?.cancelledCode)
     }
 }

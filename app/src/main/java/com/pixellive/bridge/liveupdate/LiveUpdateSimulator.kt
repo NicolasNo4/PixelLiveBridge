@@ -16,7 +16,9 @@ import kotlinx.coroutines.launch
 enum class SimulationScenario(val displayName: String, val packageName: String) {
     MEITUAN("美团外卖", TargetPackages.MEITUAN),
     DIDI("滴滴打车", TargetPackages.DIDI),
-    AMAP("高德导航", TargetPackages.AMAP)
+    AMAP("高德导航", TargetPackages.AMAP),
+    TRAIN_12306("12306高铁", TargetPackages.RAILWAY_12306),
+    FLIGHT_CTRIP("携程航班", TargetPackages.CTRIP)
 }
 
 data class SimulationStatus(
@@ -41,6 +43,12 @@ class LiveUpdateSimulator(
         onPromotionPermissionMissing: () -> Unit
     ) {
         stopSimulation()
+
+        if (scenario == SimulationScenario.TRAIN_12306 || scenario == SimulationScenario.FLIGHT_CTRIP) {
+            startTravelSimulation(scenario, onPromotionPermissionMissing)
+            return
+        }
+
         val steps = buildSteps(scenario)
 
         runningJob = scope.launch {
@@ -87,6 +95,87 @@ class LiveUpdateSimulator(
         }
     }
 
+    private fun startTravelSimulation(
+        scenario: SimulationScenario,
+        onPromotionPermissionMissing: () -> Unit
+    ) {
+        val isTrain = scenario == SimulationScenario.TRAIN_12306
+        val stageSpecs = if (isTrain) {
+            listOf(
+                Triple("发车前 4 小时 · 备行详情模式（蓝色）", 4 * 60L, com.pixellive.bridge.data.model.TripUrgencyPhase.PRE_DEPARTURE),
+                Triple("最后 45 分钟 · 高醒目检票模式（琥珀橙 + 倒计时）", 45L, com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR),
+                Triple("最后 15 分钟 · 紧急停检提醒（朱红冲刺）", 15L, com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL)
+            )
+        } else {
+            listOf(
+                Triple("起飞前 4 小时 · 备行详情模式（航空蓝）", 4 * 60L, com.pixellive.bridge.data.model.TripUrgencyPhase.PRE_DEPARTURE),
+                Triple("最后 50 分钟 · 高醒目登机口模式（琥珀橙 + 倒计时）", 50L, com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR),
+                Triple("最后 15 分钟 · 催促登机提醒（朱红冲刺）", 15L, com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL)
+            )
+        }
+
+        runningJob = scope.launch {
+            for ((index, spec) in stageSpecs.withIndex()) {
+                val (label, minutesAhead, phase) = spec
+                _status.value = SimulationStatus(
+                    activeScenario = scenario,
+                    currentStep = index + 1,
+                    totalSteps = stageSpecs.size,
+                    stepLabel = label
+                )
+                val now = System.currentTimeMillis()
+                val trip = if (isTrain) {
+                    com.pixellive.bridge.data.model.ScheduledTrip(
+                        id = "sim_train_g123",
+                        type = com.pixellive.bridge.data.model.TripType.TRAIN,
+                        code = "G123",
+                        sourceLabel = "铁路12306",
+                        sourcePackage = TargetPackages.RAILWAY_12306,
+                        departureTimeMillis = now + minutesAhead * 60_000L,
+                        origin = "北京南站",
+                        destination = "上海虹桥",
+                        gate = "B12",
+                        seat = "5车08F",
+                        statusNote = if (phase == com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL) "正在检票，请尽快进站" else null
+                    )
+                } else {
+                    com.pixellive.bridge.data.model.ScheduledTrip(
+                        id = "sim_flight_ca1501",
+                        type = com.pixellive.bridge.data.model.TripType.FLIGHT,
+                        code = "CA1501",
+                        sourceLabel = "携程旅行",
+                        sourcePackage = TargetPackages.CTRIP,
+                        departureTimeMillis = now + minutesAhead * 60_000L,
+                        origin = "首都T3",
+                        destination = "虹桥T2",
+                        terminal = "T3",
+                        gate = "C23",
+                        checkInCounter = "H岛",
+                        seat = "18A",
+                        statusNote = if (phase == com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL) "正在登机，即将关闭舱门" else null
+                    )
+                }
+                val parsed = com.pixellive.bridge.travel.TripScheduler.buildTripLiveUpdate(
+                    trip = trip,
+                    phase = phase,
+                    nowMillis = now,
+                    isFirstUrgentTransition = (phase == com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR),
+                    isSimulation = true
+                )
+                val posted = coordinator.publishScheduledTripUpdate(parsed, now)
+                if (!posted) {
+                    _status.value = SimulationStatus()
+                    onPromotionPermissionMissing()
+                    return@launch
+                }
+                if (index < stageSpecs.lastIndex) {
+                    delay(4_000L)
+                }
+            }
+            _status.value = SimulationStatus()
+        }
+    }
+
     fun stopSimulation() {
         runningJob?.cancel()
         runningJob = null
@@ -95,6 +184,7 @@ class LiveUpdateSimulator(
 
     private fun buildSteps(scenario: SimulationScenario): List<RawNotificationInput> {
         return when (scenario) {
+            SimulationScenario.TRAIN_12306, SimulationScenario.FLIGHT_CTRIP -> emptyList()
             SimulationScenario.MEITUAN -> listOf(
                 simInput(
                     pkg = TargetPackages.MEITUAN,

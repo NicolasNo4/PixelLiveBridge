@@ -33,6 +33,8 @@ class LiveUpdateArtworkFactory(private val context: Context) {
             AppCategory.NAVIGATION -> maneuverIconRes(parsed.maneuver)
             AppCategory.DELIVERY -> R.drawable.ic_live_delivery
             AppCategory.RIDE_HAILING -> R.drawable.ic_live_ride
+            AppCategory.TRAIN -> R.drawable.ic_live_train
+            AppCategory.FLIGHT -> R.drawable.ic_live_flight
         }
     }
 
@@ -65,6 +67,16 @@ class LiveUpdateArtworkFactory(private val context: Context) {
                 progress = parsed.progress,
                 isTerminal = parsed.isTerminal,
                 brandColor = brandColor
+            )
+            AppCategory.TRAIN -> createTravelLiveIcon(
+                isTrain = true,
+                gateCode = parsed.gateCode,
+                phase = parsed.tripUrgencyPhase
+            )
+            AppCategory.FLIGHT -> createTravelLiveIcon(
+                isTrain = false,
+                gateCode = parsed.gateCode,
+                phase = parsed.tripUrgencyPhase
             )
         }
     }
@@ -115,6 +127,8 @@ class LiveUpdateArtworkFactory(private val context: Context) {
                 AppCategory.DELIVERY -> R.drawable.ic_live_delivery
                 AppCategory.RIDE_HAILING -> R.drawable.ic_live_ride
                 AppCategory.NAVIGATION -> R.drawable.ic_live_nav
+                AppCategory.TRAIN -> R.drawable.ic_live_train
+                AppCategory.FLIGHT -> R.drawable.ic_live_flight
             }
             val glyphTint = if (isVeryBrightColor(fillColor)) Color.parseColor("#1C1B1F") else Color.WHITE
             drawTintedDrawable(canvas, iconRes, glyphTint, 22, 22, size - 22, size - 22)
@@ -1028,6 +1042,207 @@ class LiveUpdateArtworkFactory(private val context: Context) {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         })
+    }
+
+    /**
+     * Two-phase 12306 Train & Ctrip/Airline Flight artwork (192x192 supersampled):
+     * - Phase 1 (T-5h .. T-1h): Frameless sleek Fuxing bullet train / ascending jetliner in calm blue
+     * - Phase 2 (Last 1 hour): Ultra-prominent glowing Amber (#F97316) or Crimson (#EF4444) badge
+     *   with white train/plane glyph + GIANT bold Gate code (e.g. "B12" / "C23") for instant glanceability!
+     */
+    private fun createTravelLiveIcon(
+        isTrain: Boolean,
+        gateCode: String?,
+        phase: com.pixellive.bridge.data.model.TripUrgencyPhase?
+    ): Icon {
+        val size = 192
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val isUrgent = phase == com.pixellive.bridge.data.model.TripUrgencyPhase.FINAL_HOUR ||
+            phase == com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL
+
+        if (isUrgent) {
+            val isLastCall = phase == com.pixellive.bridge.data.model.TripUrgencyPhase.LAST_CALL
+            val topCol = if (isLastCall) Color.parseColor("#FF3B30") else Color.parseColor("#FF9500")
+            val botCol = if (isLastCall) Color.parseColor("#B91C1C") else Color.parseColor("#EA580C")
+            val rect = RectF(6f, 6f, size - 6f, size - 6f)
+
+            canvas.drawRoundRect(
+                rect, 44f, 44f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(0f, 0f, 0f, size.toFloat(), topCol, botCol, Shader.TileMode.CLAMP)
+                }
+            )
+            // Crisp inner highlight border
+            canvas.drawRoundRect(
+                RectF(14f, 14f, size - 14f, size - 14f),
+                36f, 36f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(160, 255, 255, 255)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 5f
+                }
+            )
+
+            val iconRes = if (isTrain) R.drawable.ic_live_train else R.drawable.ic_live_flight
+            drawTintedDrawable(canvas, iconRes, Color.WHITE, 56, 22, size - 56, 98)
+
+            val badgeLabel = when {
+                !gateCode.isNullOrBlank() -> gateCode.take(5)
+                isTrain -> "检票"
+                else -> "登机"
+            }
+            canvas.drawText(
+                badgeLabel,
+                size / 2f,
+                158f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textAlign = Paint.Align.CENTER
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    textSize = if (badgeLabel.length <= 3) 56f else 44f
+                }
+            )
+            return Icon.createWithBitmap(bitmap)
+        }
+
+        // Phase 1 (T-5h .. T-1h): Frameless calm sleek vehicle illustration
+        if (isTrain) {
+            drawBulletTrainIllustration(canvas)
+        } else {
+            drawJetlinerIllustration(canvas)
+        }
+        return Icon.createWithBitmap(bitmap)
+    }
+
+    /** Frameless streamlined high-speed Fuxing bullet train nose (calm railway blue) */
+    private fun drawBulletTrainIllustration(canvas: Canvas) {
+        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E3A8A")
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            strokeJoin = Paint.Join.ROUND
+        }
+        // Track shadow
+        canvas.drawOval(RectF(18f, 146f, 174f, 170f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(38, 15, 23, 42) })
+
+        // Aerodynamic bullet body
+        val body = Path().apply {
+            moveTo(22f, 140f)
+            quadTo(22f, 92f, 70f, 58f)
+            quadTo(96f, 44f, 134f, 44f)
+            lineTo(174f, 44f)
+            lineTo(174f, 142f)
+            lineTo(28f, 148f)
+            close()
+        }
+        canvas.drawPath(
+            body,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 44f, 0f, 148f,
+                    Color.parseColor("#FFFFFF"),
+                    Color.parseColor("#DBEAFE"),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        )
+        canvas.drawPath(body, outline)
+
+        // Signature blue/crimson aerodynamic speed stripe along flank
+        val stripe = Path().apply {
+            moveTo(26f, 118f)
+            quadTo(66f, 108f, 172f, 104f)
+            lineTo(172f, 122f)
+            quadTo(68f, 124f, 26f, 132f)
+            close()
+        }
+        canvas.drawPath(stripe, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1D63DC") })
+
+        // Dark aerodynamic cockpit windshield + passenger windows
+        val cockpit = Path().apply {
+            moveTo(56f, 88f)
+            quadTo(76f, 62f, 108f, 60f)
+            lineTo(106f, 88f)
+            close()
+        }
+        canvas.drawPath(cockpit, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F172A") })
+        canvas.drawRoundRect(RectF(116f, 64f, 142f, 86f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E293B") })
+        canvas.drawRoundRect(RectF(150f, 64f, 170f, 86f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E293B") })
+
+        // Warm LED nose headlight
+        canvas.drawOval(RectF(30f, 104f, 48f, 114f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FEF08A") })
+    }
+
+    /** Frameless modern jet airliner climbing right-upward (calm aviation sky blue) */
+    private fun drawJetlinerIllustration(canvas: Canvas) {
+        // Subtle sky contrail arcs
+        val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(120, 56, 189, 248)
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawLine(16f, 152f, 52f, 128f, trailPaint)
+        canvas.drawLine(28f, 168f, 64f, 144f, trailPaint)
+
+        canvas.save()
+        canvas.rotate(-28f, 96f, 96f)
+
+        val fuselage = Path().apply {
+            moveTo(22f, 100f)
+            lineTo(148f, 82f)
+            quadTo(176f, 82f, 180f, 96f)
+            quadTo(176f, 110f, 148f, 110f)
+            lineTo(22f, 108f)
+            close()
+        }
+        val mainWing = Path().apply {
+            moveTo(84f, 98f)
+            lineTo(124f, 96f)
+            lineTo(86f, 158f)
+            lineTo(66f, 154f)
+            close()
+        }
+        val farWing = Path().apply {
+            moveTo(92f, 86f)
+            lineTo(122f, 84f)
+            lineTo(94f, 38f)
+            lineTo(76f, 42f)
+            close()
+        }
+        val tailFin = Path().apply {
+            moveTo(26f, 98f)
+            lineTo(54f, 94f)
+            lineTo(30f, 56f)
+            lineTo(16f, 60f)
+            close()
+        }
+
+        val darkBlue = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0369A1") }
+        val brightBlue = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(20f, 70f, 180f, 120f, Color.parseColor("#38BDF8"), Color.parseColor("#0284C7"), Shader.TileMode.CLAMP)
+        }
+        val wingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0284C7") }
+        val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0C4A6E")
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        canvas.drawPath(farWing, darkBlue)
+        canvas.drawPath(tailFin, darkBlue)
+        canvas.drawPath(tailFin, outline)
+        canvas.drawPath(fuselage, brightBlue)
+        canvas.drawPath(fuselage, outline)
+        canvas.drawPath(mainWing, wingPaint)
+        canvas.drawPath(mainWing, outline)
+
+        // Cockpit glass glint
+        canvas.drawOval(RectF(152f, 87f, 170f, 95f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0F172A") })
+        canvas.restore()
     }
 
     private fun drawTintedDrawable(
