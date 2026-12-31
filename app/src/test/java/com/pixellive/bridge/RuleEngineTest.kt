@@ -1,0 +1,340 @@
+package com.pixellive.bridge
+
+import com.pixellive.bridge.data.BridgeStateStore
+import com.pixellive.bridge.data.DefaultRules
+import com.pixellive.bridge.data.TargetPackages
+import com.pixellive.bridge.data.model.NavigationManeuver
+import com.pixellive.bridge.data.model.RawNotificationInput
+import com.pixellive.bridge.engine.EtaTimeParser
+import com.pixellive.bridge.engine.RuleEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
+
+class RuleEngineTest {
+
+    private val tz = TimeZone.getTimeZone("Asia/Shanghai")
+
+    private fun timeAt(hour: Int, minute: Int): Long {
+        return Calendar.getInstance(tz).apply {
+            set(2026, Calendar.DECEMBER, 30, hour, minute, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    private fun raw(
+        pkg: String,
+        title: String,
+        text: String,
+        isOngoing: Boolean = false,
+        remoteViewTexts: List<String> = emptyList()
+    ) = RawNotificationInput(
+        packageName = pkg,
+        notificationKey = "0|$pkg|1|null|1000",
+        notificationId = 1,
+        tag = null,
+        title = title,
+        text = text,
+        subText = "",
+        bigText = text,
+        infoText = "",
+        remoteViewTexts = remoteViewTexts,
+        channelId = "default",
+        category = null,
+        isOngoing = isOngoing
+    )
+
+    @Test
+    fun meituan_fullStageProgression_andRegexExtraction() {
+        val engine = RuleEngine(tz)
+        val rule = DefaultRules.meituanRule()
+        val now = timeAt(18, 10)
+
+        val s1 = engine.parse(
+            raw(TargetPackages.MEITUAN, "商家已接单", "瑞幸咖啡(中关村店)已接单，预计 18:40 送达"),
+            rule,
+            now
+        )
+        assertNotNull(s1)
+        assertEquals(20, s1!!.progress)
+        assertEquals("已接单", s1.stageLabel)
+        assertEquals("瑞幸咖啡(中关村店)", s1.merchantName)
+        assertEquals("瑞幸咖啡(中关村店)", s1.subText)
+        assertTrue(EtaTimeParser.shouldShowPillCountdown(s1.etaMillis, now))
+        assertEquals(timeAt(18, 40), s1.etaMillis)
+
+        val s2 = engine.parse(raw(TargetPackages.MEITUAN, "商家备餐中", "待取餐，还有 18 分钟"), rule, now)
+        assertEquals(45, s2!!.progress)
+        assertEquals(now + 18 * 60_000L, s2.etaMillis)
+
+        val s3 = engine.parse(raw(TargetPackages.MEITUAN, "骑手已取餐", "正在配送中，还有 8 分钟"), rule, now)
+        assertEquals(75, s3!!.progress)
+        assertTrue(EtaTimeParser.shouldShowPillCountdown(s3.etaMillis, now))
+
+        val s4 = engine.parse(
+            raw(TargetPackages.MEITUAN, "骑手已取餐 · 即将送达", "骑手距您 180米，还有 2 分钟"),
+            rule,
+            now
+        )
+        assertEquals(90, s4!!.progress)
+        assertEquals("180米", s4.distanceText)
+        assertFalse(EtaTimeParser.shouldShowPillCountdown(s4.etaMillis, now))
+
+        val s5 = engine.parse(raw(TargetPackages.MEITUAN, "订单已送达", "祝您用餐愉快"), rule, now)
+        assertEquals(100, s5!!.progress)
+        assertEquals(60, s5.autoCancelDelaySeconds)
+        assertTrue(s5.isTerminal)
+        assertNull(s5.etaMillis)
+    }
+
+    @Test
+    fun didi_extractsFuelAndNevLicensePlates_andPinsInTitle() {
+        val engine = RuleEngine(tz)
+        val rule = DefaultRules.didiRule()
+        val now = timeAt(9, 0)
+
+        val s1 = engine.parse(raw(TargetPackages.DIDI, "正在呼叫快车", "派单中"), rule, now)
+        assertEquals(15, s1!!.progress)
+
+        val s2 = engine.parse(
+            raw(TargetPackages.DIDI, "司机已接单", "粤BD12345 白色比亚迪秦PLUS 距您 1.2公里，还有 6 分钟"),
+            rule,
+            now
+        )
+        assertEquals(45, s2!!.progress)
+        // Same stable orderKey prevents duplicate Didi notification when license plate arrives!
+        assertEquals(s1.orderKey, s2.orderKey)
+        assertEquals("粤BD12345", s2.licensePlate)
+        assertEquals("白色比亚迪秦PLUS", s2.vehicleInfo)
+        assertNull(s2.subText)
+        assertTrue(s2.title.startsWith("粤B·D12345"))
+        assertTrue(EtaTimeParser.shouldShowPillCountdown(s2.etaMillis, now))
+
+        val s3 = engine.parse(
+            raw(TargetPackages.DIDI, "已到达上车点", "粤BD12345 等待您上车"),
+            rule,
+            now
+        )
+        assertEquals(70, s3!!.progress)
+        assertEquals(s1.orderKey, s3.orderKey)
+        assertTrue(s3.title.startsWith("粤B·D12345"))
+        // Vehicle info carried over across stages even when later push omits car model!
+        assertEquals("白色比亚迪秦PLUS", s3.vehicleInfo)
+
+        val s4 = engine.parse(
+            raw(TargetPackages.DIDI, "行程中", "京A88888 银色广汽埃安S 预计 09:25 到达"),
+            rule,
+            now
+        )
+        assertEquals(85, s4!!.progress)
+        assertEquals("京A88888", s4.licensePlate)
+        assertEquals("银色广汽埃安S", s4.vehicleInfo)
+        assertTrue(s4.title.startsWith("京A·88888"))
+        assertEquals(timeAt(9, 25), s4.etaMillis)
+
+        val s5 = engine.parse(
+            raw(TargetPackages.DIDI, "已到达目的地", "京A88888 行程结束"),
+            rule,
+            now
+        )
+        assertEquals(100, s5!!.progress)
+        assertEquals(60, s5.autoCancelDelaySeconds)
+        assertTrue(s5.isTerminal)
+    }
+
+    @Test
+    fun amap_navigationProgressManeuverAndRemoteViewsExtraction() {
+        val engine = RuleEngine(tz)
+        val rule = DefaultRules.amapRule()
+        assertFalse("Amap autoHideOriginal must default to false", rule.autoHideOriginal)
+
+        val now = timeAt(14, 0)
+        // RemoteViews-only notification (empty title/text, common in Amap)
+        val n1 = engine.parse(
+            raw(
+                pkg = TargetPackages.AMAP,
+                title = "",
+                text = "",
+                isOngoing = true,
+                remoteViewTexts = listOf("280米后左转", "进入北四环西路", "剩余 10.0公里", "14:20到达")
+            ),
+            rule,
+            now
+        )
+        assertNotNull(n1)
+        assertEquals(0, n1!!.progress)
+        assertEquals(NavigationManeuver.TURN_LEFT, n1.maneuver)
+        assertEquals("280米", n1.maneuverDistanceText)
+        assertEquals("280m", n1.shortCriticalText)
+        assertEquals("北四环西路", n1.roadName)
+        assertEquals(timeAt(14, 20), n1.etaMillis)
+        assertFalse(n1.contentText.contains("进度"))
+        assertFalse(n1.contentText.contains("正在导航"))
+        assertTrue(n1.pointPositions.isEmpty())
+
+        val n2 = engine.parse(
+            raw(TargetPackages.AMAP, "前方 200米 右转", "进入望京街 · 剩余 3.0公里 · 7 分钟", isOngoing = true),
+            rule,
+            now
+        )
+        assertNotNull(n2)
+        assertEquals(NavigationManeuver.TURN_RIGHT, n2!!.maneuver)
+        assertTrue("Progress should advance as remaining distance drops", n2.progress > n1.progress)
+        assertEquals("200m", n2.shortCriticalText)
+
+        // Minimal Amap background foreground-service notification must start at 0% (never fake 15%)
+        val minimal = engine.parse(
+            raw(TargetPackages.AMAP, "高德地图", "正在后台导航，点击返回", isOngoing = true),
+            rule,
+            now
+        )
+        assertNotNull("Minimal ongoing Amap notification should still bridge", minimal)
+        assertEquals(0, minimal!!.progress)
+        assertFalse(minimal.title.contains("正在导航"))
+        assertFalse(minimal.contentText.contains("进度"))
+    }
+
+    @Test
+    fun etaParser_midnightRollover_andCountdownThreshold() {
+        val now = timeAt(23, 50)
+        val rollover = EtaTimeParser.parseClockTimeToFutureMillis("00:15", now, tz)
+        assertNotNull(rollover)
+        assertEquals(25 * 60_000L, rollover!! - now)
+        assertTrue(EtaTimeParser.shouldShowPillCountdown(rollover, now))
+
+        assertNull(EtaTimeParser.parseClockTimeToFutureMillis("23:30", now, tz))
+
+        assertFalse(EtaTimeParser.shouldShowPillCountdown(now + 120_000L, now))
+        assertTrue(EtaTimeParser.shouldShowPillCountdown(now + 121_000L, now))
+    }
+
+    @Test
+    fun stateStore_dismissalSuppressesSameStage_andResetsOnStageChange() {
+        val store = BridgeStateStore()
+        val key = "${TargetPackages.MEITUAN}:active"
+
+        store.markDismissed(key, "delivery_preparing:45")
+        assertTrue(store.isSuppressedForStage(key, "delivery_preparing:45"))
+        assertFalse(store.isSuppressedForStage(key, "delivery_delivering:75"))
+        assertFalse(store.isSuppressedForStage(key, "delivery_preparing:45"))
+    }
+
+    @Test
+    fun amapWalkingScreenshotFormat_andArrowClassifierQuadrants() {
+        val engine = RuleEngine(tz)
+        val rule = DefaultRules.amapRule()
+        val now = timeAt(12, 9)
+
+        // 0. Running a 12.5km simulation first must NEVER pollute real Amap initial distance!
+        val sim = engine.parse(
+            raw(TargetPackages.AMAP, "前方 300米 左转", "剩余 12.5公里 · 24 分钟", isOngoing = true),
+            rule,
+            now,
+            isSimulation = true
+        )
+        assertNotNull(sim)
+        assertTrue(sim!!.orderKey.startsWith("sim:"))
+
+        // 1. Amap walking ongoing notification sets session mode to WALKING (solid blue bar, no traffic jam!)
+        val notif = engine.parse(
+            raw(TargetPackages.AMAP, "高德地图持续为您导航", "正在为您步行导航>>", isOngoing = true),
+            rule,
+            now
+        )
+        assertNotNull(notif)
+        assertEquals(com.pixellive.bridge.data.model.NavigationMode.WALKING, notif!!.navigationMode)
+        assertEquals(0, notif.progress)
+
+        // 2. Subsequent screen text keeps WALKING mode and starts cleanly at 0% (223m / 223m = 0%)
+        val parsed = engine.parse(
+            raw(
+                pkg = TargetPackages.AMAP,
+                title = "",
+                text = "",
+                isOngoing = true,
+                remoteViewTexts = listOf("20", "米后", "4分钟 223米 12:13到达", "左转")
+            ),
+            rule,
+            now
+        )
+        assertNotNull(parsed)
+        assertEquals(0, parsed!!.progress)
+        assertEquals(com.pixellive.bridge.data.model.NavigationMode.WALKING, parsed.navigationMode)
+        assertEquals(NavigationManeuver.TURN_LEFT, parsed.maneuver)
+        assertEquals("20米", parsed.maneuverDistanceText)
+        assertEquals("20m", parsed.shortCriticalText)
+        assertEquals("223米", parsed.distanceText)
+        assertEquals("20 米", parsed.title)
+        assertEquals(timeAt(12, 13), parsed.etaMillis)
+
+        // Verify pure geometric classifier against real Amap walking left-turn arrow measurements
+        assertEquals(
+            NavigationManeuver.TURN_LEFT,
+            com.pixellive.bridge.engine.TurnArrowBitmapClassifier.classifyQuadrants(
+                tlRatio = 0.32f, trRatio = 0.35f, blRatio = 0.00f, brRatio = 0.32f, bottomCenterRatio = 0.3f
+            )
+        )
+        assertEquals(
+            NavigationManeuver.TURN_RIGHT,
+            com.pixellive.bridge.engine.TurnArrowBitmapClassifier.classifyQuadrants(
+                tlRatio = 0.35f, trRatio = 0.32f, blRatio = 0.32f, brRatio = 0.00f, bottomCenterRatio = 0.3f
+            )
+        )
+        assertEquals(
+            NavigationManeuver.STRAIGHT,
+            com.pixellive.bridge.engine.TurnArrowBitmapClassifier.classifyQuadrants(
+                tlRatio = 0.28f, trRatio = 0.28f, blRatio = 0.22f, brRatio = 0.22f, bottomCenterRatio = 0.90f
+            )
+        )
+        assertEquals(
+            NavigationManeuver.U_TURN,
+            com.pixellive.bridge.engine.TurnArrowBitmapClassifier.classifyQuadrants(
+                tlRatio = 0.26f, trRatio = 0.26f, blRatio = 0.24f, brRatio = 0.24f, bottomCenterRatio = 0.15f
+            )
+        )
+    }
+
+    @Test
+    fun trafficBarExtractor_compressesAllGreenAndMixedCongestion() {
+        val mostlyGreen = List(334) { com.pixellive.bridge.data.model.TrafficCondition.SMOOTH } +
+            List(6) { com.pixellive.bridge.data.model.TrafficCondition.NO_DATA } +
+            List(76) { com.pixellive.bridge.data.model.TrafficCondition.SMOOTH }
+        val compressedGreen = com.pixellive.bridge.engine.AmapTrafficBarExtractor.compressTrafficColumn(mostlyGreen)
+        assertEquals(1, compressedGreen.size)
+        assertEquals(com.pixellive.bridge.data.model.TrafficCondition.SMOOTH, compressedGreen[0].condition)
+        assertEquals(100, compressedGreen[0].length)
+
+        val mixed = List(50) { com.pixellive.bridge.data.model.TrafficCondition.SMOOTH } +
+            List(25) { com.pixellive.bridge.data.model.TrafficCondition.SLOW } +
+            List(15) { com.pixellive.bridge.data.model.TrafficCondition.CONGESTED } +
+            List(10) { com.pixellive.bridge.data.model.TrafficCondition.SMOOTH }
+        val compressedMixed = com.pixellive.bridge.engine.AmapTrafficBarExtractor.compressTrafficColumn(mixed)
+        assertEquals(4, compressedMixed.size)
+        assertEquals(100, compressedMixed.sumOf { it.length })
+        assertEquals(com.pixellive.bridge.data.model.TrafficCondition.SLOW, compressedMixed[1].condition)
+        assertEquals(com.pixellive.bridge.data.model.TrafficCondition.CONGESTED, compressedMixed[2].condition)
+
+        // Verify upcoming turn road next to distance ("1 km 攀高路") wins over current road pill ("元庆路")
+        val engine = RuleEngine(tz)
+        val rule = DefaultRules.amapRule()
+        val nav = engine.parse(
+            raw(
+                pkg = TargetPackages.AMAP,
+                title = "",
+                text = "",
+                isOngoing = true,
+                remoteViewTexts = listOf("元庆路", "1 km", "攀高路", "33分钟 18.4公里 14:24到达", "左转")
+            ),
+            rule,
+            timeAt(13, 51)
+        )
+        assertNotNull(nav)
+        assertEquals("攀高路", nav!!.roadName)
+        assertEquals("攀高路", nav.subText)
+    }
+}

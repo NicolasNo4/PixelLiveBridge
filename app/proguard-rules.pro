@@ -1,0 +1,6 @@
+-keepattributes *Annotation*, InnerClasses
+-keep class com.pixellive.bridge.data.model.** { *; }
+-keep class com.pixellive.bridge.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn kotlinx.serialization.**
+-dontwarn rikka.shizuku.**

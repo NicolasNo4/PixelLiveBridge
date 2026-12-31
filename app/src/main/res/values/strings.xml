@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pixel Live Bridge</string>
+    <string name="notification_listener_label">Pixel Live Bridge 通知桥接</string>
+    <string name="accessibility_service_label">Pixel Live Bridge 导航/订单信息辅助补全</string>
+    <string name="accessibility_service_description">可选增强（Phase 2）：高德导航前台时抓取转向箭头、距离与 ETA，美团/饿了么/滴滴进入订单页时单次补全精准预计时间与距离；退出对应界面后不常驻读屏。</string>
+</resources>
