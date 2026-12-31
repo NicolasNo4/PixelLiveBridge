@@ -393,6 +393,18 @@ class RuleEngine(
             .replace("M", "m")
     }
 
+    fun isMarketingNoise(fullText: String, isOngoing: Boolean): Boolean {
+        if (MARKETING_NOISE_REGEX.containsMatchIn(fullText) &&
+            !STRONG_ORDER_VERB_REGEX.containsMatchIn(fullText)
+        ) {
+            return true
+        }
+        if (!isOngoing && !ORDER_LIFECYCLE_VERB_REGEX.containsMatchIn(fullText)) {
+            return true
+        }
+        return false
+    }
+
     private fun parseDelivery(
         orderKey: String,
         input: RawNotificationInput,
@@ -400,6 +412,35 @@ class RuleEngine(
         fullText: String,
         nowMillis: Long
     ): ParsedLiveUpdate? {
+        if (isMarketingNoise(fullText, input.isOngoing)) return null
+
+        if (ORDER_CANCELLED_REGEX.containsMatchIn(fullText)) {
+            lastKnownMerchantByOrder.remove(orderKey)
+            return ParsedLiveUpdate(
+                orderKey = orderKey,
+                packageName = rule.packageName,
+                appDisplayName = rule.displayName,
+                category = rule.category,
+                brandColorHex = rule.brandColorHex,
+                stageId = "delivery_cancelled",
+                stageLabel = "订单已取消",
+                progress = 100,
+                title = "订单已取消",
+                contentText = "该外卖订单已取消或退款，15秒后自动清除",
+                subText = extractMerchantName(fullText) ?: rule.displayName,
+                shortCriticalText = "已取消",
+                etaMillis = null,
+                etaDisplay = null,
+                distanceText = null,
+                licensePlate = null,
+                turnInstruction = null,
+                segmentLengths = rule.segmentLengths,
+                pointPositions = emptyList(),
+                autoCancelDelaySeconds = 15,
+                isTerminal = true
+            )
+        }
+
         val matchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: return null
         val eta = EtaTimeParser.extractEta(
             text = fullText,
@@ -476,6 +517,36 @@ class RuleEngine(
         fullText: String,
         nowMillis: Long
     ): ParsedLiveUpdate? {
+        if (isMarketingNoise(fullText, input.isOngoing)) return null
+
+        if (ORDER_CANCELLED_REGEX.containsMatchIn(fullText)) {
+            lastKnownLicensePlateByOrder.remove(orderKey)
+            lastKnownVehicleInfoByOrder.remove(orderKey)
+            return ParsedLiveUpdate(
+                orderKey = orderKey,
+                packageName = rule.packageName,
+                appDisplayName = rule.displayName,
+                category = rule.category,
+                brandColorHex = rule.brandColorHex,
+                stageId = "ride_cancelled",
+                stageLabel = "行程已取消",
+                progress = 100,
+                title = "${rule.displayName} · 行程已取消",
+                contentText = "该打车订单已取消，15秒后自动清除",
+                subText = null,
+                shortCriticalText = "已取消",
+                etaMillis = null,
+                etaDisplay = null,
+                distanceText = null,
+                licensePlate = null,
+                turnInstruction = null,
+                segmentLengths = rule.segmentLengths,
+                pointPositions = emptyList(),
+                autoCancelDelaySeconds = 15,
+                isTerminal = true
+            )
+        }
+
         val matchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: return null
         val extractedPlate = extractRegexFirst(fullText, rule.licensePlateRegex)
         if (!extractedPlate.isNullOrBlank()) {
@@ -647,5 +718,17 @@ class RuleEngine(
         )
         private val MERCHANT_BRACKET_REGEX = Regex("""【([^】]{2,16})】""")
         private val MERCHANT_STORE_REGEX = Regex("""([\u4e00-\u9fa5A-Za-z0-9]{2,10}(?:\([^)]{2,8}\))?)已接单""")
+        private val MARKETING_NOISE_REGEX = Regex(
+            """(红包|神券|满减|立减|限时|签到|活动|特惠|免费领|大额券|邀请好友|借钱|买菜|拼好饭广告|优惠券|返现|下单立省|外卖节|领券)"""
+        )
+        private val STRONG_ORDER_VERB_REGEX = Regex(
+            """(骑手|司机|上车点|备餐|出餐|取餐|配送中|正赶往|已到达|已送达|行程中|已接单|距您|已取消|已退款)"""
+        )
+        private val ORDER_LIFECYCLE_VERB_REGEX = Regex(
+            """(接单|出餐|备餐|取餐|配送|送达|呼叫|赶来|到达|上车|行程|取消|派单|骑手|司机|距您|退款|已完成|下单|更换司机|改派)"""
+        )
+        private val ORDER_CANCELLED_REGEX = Regex(
+            """(订单已取消|已取消订单|行程已取消|已退单|退款成功|订单已退款|订单关闭)"""
+        )
     }
 }

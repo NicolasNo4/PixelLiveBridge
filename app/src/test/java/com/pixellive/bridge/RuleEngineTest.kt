@@ -405,4 +405,184 @@ class RuleEngineTest {
         val refundRes = com.pixellive.bridge.travel.TravelTripParser.parseText(refundSms, now, timeZone = tz)
         assertEquals("G123", refundRes?.cancelledCode)
     }
+
+    @Test
+    fun amapAutoBroadcast_parsesGuideLaneTmcAndLifecycle() {
+        val now = timeAt(14, 0)
+
+        // 1. Guide info (KEY_TYPE = 10001) + inline lane arrays
+        val guideEvent = com.pixellive.bridge.navigation.AmapAutoBroadcastParser.parseExtras(
+            mapOf(
+                "KEY_TYPE" to 10001,
+                "ICON" to 2, // Turn Left
+                "SEG_REMAIN_DIS" to 280,
+                "ROUTE_REMAIN_DIS" to 10000,
+                "ROUTE_ALL_DIS" to 20000,
+                "ROUTE_REMAIN_TIME" to 1980, // 33 min
+                "NEXT_ROAD_NAME" to "元庆路",
+                "CUR_ROAD_NAME" to "中关村大街",
+                "TRAFFIC_LIGHT_NUM" to 8,
+                "BACK_LANE" to intArrayOf(1, 0, 0, 3),
+                "FRONT_LANE" to intArrayOf(1, 255, 255, 255)
+            )
+        ) as? com.pixellive.bridge.navigation.AmapAutoEvent.GuideUpdate
+        assertNotNull(guideEvent)
+        assertEquals(com.pixellive.bridge.data.model.NavigationManeuver.TURN_LEFT, guideEvent!!.maneuver)
+        assertEquals("[↰] ↑ ↑ ↱", guideEvent.inlineLaneDisplay)
+
+        // 2. TMC traffic bar JSON (KEY_TYPE = 10066)
+        val tmcEvent = com.pixellive.bridge.navigation.AmapAutoBroadcastParser.parseExtras(
+            mapOf(
+                "KEY_TYPE" to 10066,
+                "EXTRA_TMC_SEGMENT" to """{"tmc_info":[{"status":1,"percent":70},{"status":2,"percent":20},{"status":3,"percent":10}]}"""
+            )
+        ) as? com.pixellive.bridge.navigation.AmapAutoEvent.TrafficUpdate
+        assertNotNull(tmcEvent)
+        assertEquals(100, tmcEvent!!.segments.sumOf { it.length })
+        assertEquals(com.pixellive.bridge.data.model.TrafficCondition.CONGESTED, tmcEvent.segments.last().condition)
+
+        // 3. Build Live Update with exact 50% progress, lane arrows in subText, and car-HUD Line 3
+        val live = com.pixellive.bridge.navigation.AmapAutoBroadcastParser.buildLiveUpdate(
+            guide = guideEvent,
+            initialRouteMeters = 20000,
+            trafficSegments = tmcEvent.segments,
+            nowMillis = now,
+            timeZone = tz
+        )
+        assertEquals("280 m", live.title)
+        assertEquals("元庆路 · [↰] ↑ ↑ ↱", live.subText)
+        assertEquals(50, live.progress)
+        assertEquals("280m", live.shortCriticalText)
+        assertTrue(live.contentText.contains("10公里"))
+        assertTrue(live.contentText.contains("33分"))
+        assertTrue(live.contentText.contains("14:33到"))
+
+        // 4. Nav stop lifecycle (KEY_TYPE = 10019, EXTRA_STATE = 9)
+        val stopEvent = com.pixellive.bridge.navigation.AmapAutoBroadcastParser.parseExtras(
+            mapOf("KEY_TYPE" to 10019, "EXTRA_STATE" to 9)
+        )
+        assertEquals(com.pixellive.bridge.navigation.AmapAutoEvent.NavStopped, stopEvent)
+    }
+
+    @Test
+    fun orderStateReducer_stickyMergeMonotonicGuardDriverReassignAndTtl() {
+        val now = timeAt(18, 0)
+        val didiRule = DefaultRules.didiRule()
+        val meituanRule = DefaultRules.meituanRule()
+        val localEngine = RuleEngine(tz)
+
+        // 1. Marketing noise blacklist drops promos
+        val promo = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "美团外卖神券限时领",
+                text = "满30立减15大额券免费领，点击立即下单立省"
+            ),
+            rule = meituanRule,
+            nowMillis = now
+        )
+        assertNull(promo)
+
+        // 2. Cancelled order emits fast terminal 15s auto-cancel
+        val cancelled = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "订单已取消",
+                text = "您的外卖订单已取消，退款成功"
+            ),
+            rule = meituanRule,
+            nowMillis = now
+        )
+        assertNotNull(cancelled)
+        assertTrue(cancelled!!.isTerminal)
+        assertEquals(15, cancelled.autoCancelDelaySeconds)
+
+        // 3. Sticky Merge preserves Didi plate & vehicle when follow-up omits plate
+        val freshEngine = RuleEngine(tz)
+        val msg1 = freshEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "司机已接单，正向您赶来",
+                text = "京AD88666 白色比亚迪秦PLUS 距您 1.2公里，还有 5 分钟"
+            ),
+            rule = didiRule,
+            nowMillis = now
+        )!!
+        // Simulate another engine instance (no in-memory plate cache) parsing a plate-less update
+        val statelessEngine = RuleEngine(tz)
+        val msg2Raw = statelessEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "司机已到达上车点",
+                text = "司机距您 50米，请尽快上车"
+            ),
+            rule = didiRule,
+            nowMillis = now + 180_000L
+        )!!
+        val merged2 = com.pixellive.bridge.engine.OrderStateReducer.reduce(msg1, msg2Raw, "司机已到达上车点")
+        assertEquals("京AD88666", merged2.licensePlate)
+        assertEquals("白色比亚迪秦PLUS", merged2.vehicleInfo)
+        assertTrue(merged2.title.startsWith("京A·D88666"))
+        assertEquals(70, merged2.progress)
+
+        // 4. Monotonic protection blocks delayed older stage from regressing progress (70 -> 15)
+        val delayedCalling = statelessEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "正在为您派单",
+                text = "正在呼叫附近快车"
+            ),
+            rule = didiRule,
+            nowMillis = now + 190_000L
+        )!!
+        val guarded = com.pixellive.bridge.engine.OrderStateReducer.reduce(merged2, delayedCalling, "正在为您派单")
+        assertEquals(70, guarded.progress)
+        assertEquals("已到达上车点", guarded.stageLabel)
+        assertEquals("京AD88666", guarded.licensePlate)
+
+        // 5. Driver reassignment (new distinct plate) resets stage cleanly to 45% with new plate
+        val reassignedRaw = statelessEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "已为您更换司机",
+                text = "京BD99999 黑色极氪009 司机已接单，距您 800米"
+            ),
+            rule = didiRule,
+            nowMillis = now + 240_000L
+        )!!
+        val reassigned = com.pixellive.bridge.engine.OrderStateReducer.reduce(
+            merged2,
+            reassignedRaw,
+            "已为您更换司机 京BD99999"
+        )
+        assertEquals(45, reassigned.progress)
+        assertEquals("京BD99999", reassigned.licensePlate)
+        assertTrue(reassigned.title.startsWith("京B·D99999"))
+
+        // 6. Lost-push TTL expiration
+        val staleTask = com.pixellive.bridge.data.model.ActiveLiveTask(
+            orderKey = "com.sankuai.meituan:active",
+            notificationId = 1,
+            packageName = TargetPackages.MEITUAN,
+            appDisplayName = "美团",
+            category = com.pixellive.bridge.data.model.AppCategory.DELIVERY,
+            brandColorHex = "#FFC300",
+            stageId = "delivery_delivering",
+            stageLabel = "配送中",
+            progress = 75,
+            title = "配送中",
+            contentText = "预计 18:20 送达",
+            etaMillis = timeAt(18, 20),
+            etaDisplay = "预计 18:20",
+            distanceText = null,
+            licensePlate = null,
+            turnInstruction = null,
+            promotedEligible = true,
+            promotedPermissionGranted = true,
+            isSimulation = false,
+            updatedAtMillis = now
+        )
+        assertFalse(com.pixellive.bridge.engine.OrderStateReducer.isOrderExpired(staleTask, timeAt(18, 45)))
+        assertTrue(com.pixellive.bridge.engine.OrderStateReducer.isOrderExpired(staleTask, timeAt(18, 55)))
+    }
 }

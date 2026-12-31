@@ -18,6 +18,7 @@
     <!-- Explicit package visibility for fallback launch, settings deep-links & Shizuku -->
     <queries>
         <package android:name="com.autonavi.minimap" />
+        <package android:name="com.autonavi.amapauto" />
         <package android:name="com.sankuai.meituan" />
         <package android:name="me.ele" />
         <package android:name="com.sdu.didi.psnger" />
@@ -89,6 +90,16 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.pixellive.bridge.ACTION_LIVE_UPDATE_DISMISSED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receives official Amap Auto (高德车机版) real-time navigation broadcasts in background & Lock Screen -->
+        <receiver
+            android:name=".receiver.AmapAutoBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="AUTONAVI_STANDARD_BROADCAST_SEND" />
+                <action android:name="com.autonavi.amapauto.broadcast.send" />
             </intent-filter>
         </receiver>
 

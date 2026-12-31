@@ -17,6 +17,7 @@ enum class SimulationScenario(val displayName: String, val packageName: String) 
     MEITUAN("美团外卖", TargetPackages.MEITUAN),
     DIDI("滴滴打车", TargetPackages.DIDI),
     AMAP("高德导航", TargetPackages.AMAP),
+    AMAP_AUTO("高德车机", TargetPackages.AMAP_AUTO),
     TRAIN_12306("12306高铁", TargetPackages.RAILWAY_12306),
     FLIGHT_CTRIP("携程航班", TargetPackages.CTRIP)
 }
@@ -46,6 +47,10 @@ class LiveUpdateSimulator(
 
         if (scenario == SimulationScenario.TRAIN_12306 || scenario == SimulationScenario.FLIGHT_CTRIP) {
             startTravelSimulation(scenario, onPromotionPermissionMissing)
+            return
+        }
+        if (scenario == SimulationScenario.AMAP_AUTO) {
+            startAmapAutoSimulation(onPromotionPermissionMissing)
             return
         }
 
@@ -176,6 +181,111 @@ class LiveUpdateSimulator(
         }
     }
 
+    private fun startAmapAutoSimulation(
+        onPromotionPermissionMissing: () -> Unit
+    ) {
+        val steps = listOf(
+            Triple(
+                "车机广播：280m 左转进入元庆路 · 车道 [↰] ↑ ↑ ↱",
+                com.pixellive.bridge.navigation.AmapAutoEvent.GuideUpdate(
+                    maneuver = com.pixellive.bridge.data.model.NavigationManeuver.TURN_LEFT,
+                    segRemainDisMeters = 280,
+                    routeRemainDisMeters = 18400,
+                    routeAllDisMeters = 22000,
+                    routeRemainTimeSec = 1980,
+                    nextRoadName = "元庆路",
+                    curRoadName = "中关村大街",
+                    trafficLightNum = 12,
+                    isSimulationNav = true,
+                    inlineLaneDisplay = "[↰] ↑ ↑ ↱"
+                ),
+                listOf(
+                    com.pixellive.bridge.data.model.TrafficSegment(65, com.pixellive.bridge.data.model.TrafficCondition.SMOOTH),
+                    com.pixellive.bridge.data.model.TrafficSegment(20, com.pixellive.bridge.data.model.TrafficCondition.SLOW),
+                    com.pixellive.bridge.data.model.TrafficSegment(15, com.pixellive.bridge.data.model.TrafficCondition.SMOOTH)
+                )
+            ),
+            Triple(
+                "车机广播：1.2km 直行沿北四环 · 车道 ↑ [↑] [↑] ↱",
+                com.pixellive.bridge.navigation.AmapAutoEvent.GuideUpdate(
+                    maneuver = com.pixellive.bridge.data.model.NavigationManeuver.STRAIGHT,
+                    segRemainDisMeters = 1200,
+                    routeRemainDisMeters = 11000,
+                    routeAllDisMeters = 22000,
+                    routeRemainTimeSec = 1080,
+                    nextRoadName = "北四环西路",
+                    curRoadName = "元庆路",
+                    trafficLightNum = 6,
+                    isSimulationNav = true,
+                    inlineLaneDisplay = "↑ [↑] [↑] ↱"
+                ),
+                listOf(
+                    com.pixellive.bridge.data.model.TrafficSegment(55, com.pixellive.bridge.data.model.TrafficCondition.SMOOTH),
+                    com.pixellive.bridge.data.model.TrafficSegment(15, com.pixellive.bridge.data.model.TrafficCondition.CONGESTED),
+                    com.pixellive.bridge.data.model.TrafficSegment(30, com.pixellive.bridge.data.model.TrafficCondition.SMOOTH)
+                )
+            ),
+            Triple(
+                "车机广播：150m 右转进入机场高速 · 车道 ↑ ↑ [↱]",
+                com.pixellive.bridge.navigation.AmapAutoEvent.GuideUpdate(
+                    maneuver = com.pixellive.bridge.data.model.NavigationManeuver.TURN_RIGHT,
+                    segRemainDisMeters = 150,
+                    routeRemainDisMeters = 2800,
+                    routeAllDisMeters = 22000,
+                    routeRemainTimeSec = 300,
+                    nextRoadName = "首都机场高速",
+                    curRoadName = "北四环西路",
+                    trafficLightNum = 1,
+                    isSimulationNav = true,
+                    inlineLaneDisplay = "↑ ↑ [↱]"
+                ),
+                listOf(
+                    com.pixellive.bridge.data.model.TrafficSegment(100, com.pixellive.bridge.data.model.TrafficCondition.SMOOTH)
+                )
+            ),
+            Triple(
+                "车机广播：已到达目的地（20秒后自动清除）",
+                com.pixellive.bridge.navigation.AmapAutoEvent.GuideUpdate(
+                    maneuver = com.pixellive.bridge.data.model.NavigationManeuver.ARRIVE,
+                    segRemainDisMeters = 0,
+                    routeRemainDisMeters = 0,
+                    routeAllDisMeters = 22000,
+                    routeRemainTimeSec = 0,
+                    nextRoadName = null,
+                    curRoadName = "首都机场高速",
+                    trafficLightNum = 0,
+                    isSimulationNav = true,
+                    inlineLaneDisplay = null
+                ),
+                emptyList()
+            )
+        )
+
+        runningJob = scope.launch {
+            coordinator.handleAmapAutoNavStarted()
+            for ((index, triple) in steps.withIndex()) {
+                val (label, guide, traffic) = triple
+                _status.value = SimulationStatus(
+                    activeScenario = SimulationScenario.AMAP_AUTO,
+                    currentStep = index + 1,
+                    totalSteps = steps.size,
+                    stepLabel = label
+                )
+                coordinator.handleAmapAutoTrafficUpdate(traffic)
+                val result = coordinator.handleAmapAutoGuideUpdate(guide, isSimulation = true)
+                if (result.promotionPermissionMissing) {
+                    _status.value = SimulationStatus()
+                    onPromotionPermissionMissing()
+                    return@launch
+                }
+                if (index < steps.lastIndex) {
+                    delay(STEP_INTERVAL_MS)
+                }
+            }
+            _status.value = SimulationStatus()
+        }
+    }
+
     fun stopSimulation() {
         runningJob?.cancel()
         runningJob = null
@@ -184,7 +294,9 @@ class LiveUpdateSimulator(
 
     private fun buildSteps(scenario: SimulationScenario): List<RawNotificationInput> {
         return when (scenario) {
-            SimulationScenario.TRAIN_12306, SimulationScenario.FLIGHT_CTRIP -> emptyList()
+            SimulationScenario.TRAIN_12306,
+            SimulationScenario.FLIGHT_CTRIP,
+            SimulationScenario.AMAP_AUTO -> emptyList()
             SimulationScenario.MEITUAN -> listOf(
                 simInput(
                     pkg = TargetPackages.MEITUAN,

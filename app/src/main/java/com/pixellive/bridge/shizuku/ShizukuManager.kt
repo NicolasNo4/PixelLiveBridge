@@ -104,7 +104,7 @@ class ShizukuManager(private val context: Context) {
             OrderEtaAccessibilityService::class.java
         ).flattenToString()
 
-        val packagesToWhitelist = listOf(pkg) + TargetPackages.ALL.toList() + listOf(
+        val packagesToWhitelist = listOf(pkg, TargetPackages.AMAP_AUTO) + TargetPackages.ALL.toList() + listOf(
             TargetPackages.RAILWAY_12306,
             TargetPackages.CTRIP,
             TargetPackages.UMETRIP

@@ -8,6 +8,7 @@ import com.pixellive.bridge.data.model.StageRule
 
 object TargetPackages {
     const val AMAP = "com.autonavi.minimap"
+    const val AMAP_AUTO = "com.autonavi.amapauto"
     const val MEITUAN = "com.sankuai.meituan"
     const val ELEME = "me.ele"
     const val DIDI = "com.sdu.didi.psnger"

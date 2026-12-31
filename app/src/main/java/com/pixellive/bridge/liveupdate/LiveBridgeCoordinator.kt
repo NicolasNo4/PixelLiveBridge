@@ -3,12 +3,17 @@ package com.pixellive.bridge.liveupdate
 import android.app.PendingIntent
 import com.pixellive.bridge.data.BridgeStateStore
 import com.pixellive.bridge.data.RuleRepository
+import com.pixellive.bridge.data.TargetPackages
 import com.pixellive.bridge.data.model.ActiveLiveTask
 import com.pixellive.bridge.data.model.AppCategory
 import com.pixellive.bridge.data.model.ParsedLiveUpdate
 import com.pixellive.bridge.data.model.RawNotificationInput
+import com.pixellive.bridge.data.model.TrafficSegment
 import com.pixellive.bridge.engine.EtaTimeParser
+import com.pixellive.bridge.engine.OrderStateReducer
 import com.pixellive.bridge.engine.RuleEngine
+import com.pixellive.bridge.navigation.AmapAutoBroadcastParser
+import com.pixellive.bridge.navigation.AmapAutoEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +39,7 @@ class LiveBridgeCoordinator(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val autoCancelJobs = ConcurrentHashMap<String, Job>()
     private var navWatchdogJob: Job? = null
+    private var orderTtlPrunerJob: Job? = null
 
     @Volatile
     private var ongoingCheckProvider: ((String) -> Boolean)? = null
@@ -42,7 +48,23 @@ class LiveBridgeCoordinator(
     private var lastRichNavUpdate: Pair<Long, ParsedLiveUpdate>? = null
 
     @Volatile
-    private var lastTrafficSegments: List<com.pixellive.bridge.data.model.TrafficSegment> = emptyList()
+    private var lastTrafficSegments: List<TrafficSegment> = emptyList()
+
+    // Dedicated state for Amap Auto (高德地图车机版) official broadcast channel
+    @Volatile
+    private var amapAutoInitialRouteMeters: Int = 0
+
+    @Volatile
+    private var amapAutoLaneState: Pair<Long, String>? = null
+
+    @Volatile
+    private var amapAutoTrafficSegments: List<TrafficSegment> = emptyList()
+
+    @Volatile
+    private var lastAmapAutoLogMillis: Long = 0L
+
+    @Volatile
+    private var lastAmapAutoSummary: String = ""
 
     fun setOngoingCheckProvider(provider: (String) -> Boolean) {
         ongoingCheckProvider = provider
@@ -104,8 +126,9 @@ class LiveBridgeCoordinator(
         }
         val cachedIntent = originalContentIntent ?: stateStore.getOriginalContentIntent(rawParsed.orderKey)
 
-        // Prevent Amap's generic ongoing notification ("正在为您步行导航>>") from wiping out
-        // rich turn/distance/ETA/traffic data just captured from Amap's foreground navigation screen.
+        // Merge with previous state:
+        // - For Amap phone navigation: keep rich accessibility data from being wiped by generic "正在导航>>"
+        // - For Meituan / Ele.me / Didi: apply OrderStateReducer (Sticky Merge + Monotonic guard + Driver Reassign reset)
         val parsed = if (!isSimulation && rawParsed.category == AppCategory.NAVIGATION) {
             val isRich = hasRichNavDetails(rawParsed)
             if (isRich) {
@@ -128,6 +151,13 @@ class LiveBridgeCoordinator(
                     rawParsed.copy(trafficSegments = lastTrafficSegments)
                 }
             }
+        } else if (!isSimulation && (rawParsed.category == AppCategory.DELIVERY || rawParsed.category == AppCategory.RIDE_HAILING)) {
+            val prev = stateStore.getLatestParsed(rawParsed.packageName)
+            OrderStateReducer.reduce(
+                previous = prev,
+                incoming = rawParsed,
+                rawText = input.combinedText
+            )
         } else {
             rawParsed
         }
@@ -143,8 +173,12 @@ class LiveBridgeCoordinator(
         }
 
         val result = publishParsedUpdate(parsed, cachedIntent, nowMillis)
-        if (!isSimulation && result.posted && parsed.category == AppCategory.NAVIGATION) {
-            ensureNavWatchdogRunning(parsed.orderKey, parsed.packageName)
+        if (!isSimulation && result.posted) {
+            if (parsed.category == AppCategory.NAVIGATION) {
+                ensureNavWatchdogRunning(parsed.orderKey, parsed.packageName)
+            } else if ((parsed.category == AppCategory.DELIVERY || parsed.category == AppCategory.RIDE_HAILING) && !parsed.isTerminal) {
+                ensureOrderTtlPrunerRunning()
+            }
         }
         return result
     }
@@ -283,6 +317,135 @@ class LiveBridgeCoordinator(
     }
 
     /**
+     * Handles real-time official broadcasts from Amap Auto (高德地图车机版, com.autonavi.amapauto).
+     * Works seamlessly in background and on Lock Screen with zero Root and exact turn/lane/TMC data.
+     */
+    fun handleAmapAutoGuideUpdate(
+        guide: AmapAutoEvent.GuideUpdate,
+        isSimulation: Boolean = false
+    ): BridgeProcessResult {
+        val amapRule = ruleRepository.getRuleForPackage(TargetPackages.AMAP)
+        if (!isSimulation && amapRule != null && !amapRule.enabled) {
+            return BridgeProcessResult(
+                matched = false,
+                posted = false,
+                parseSummary = "高德规则已关闭，跳过车机版广播"
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        if (guide.routeAllDisMeters > amapAutoInitialRouteMeters) {
+            amapAutoInitialRouteMeters = guide.routeAllDisMeters
+        } else if (amapAutoInitialRouteMeters == 0 && guide.routeRemainDisMeters > 0) {
+            amapAutoInitialRouteMeters = guide.routeRemainDisMeters
+        }
+
+        if (!guide.inlineLaneDisplay.isNullOrBlank()) {
+            amapAutoLaneState = now to guide.inlineLaneDisplay
+        }
+        val activeLane = amapAutoLaneState?.let { (ts, lane) ->
+            if (now - ts <= AMAP_AUTO_LANE_TTL_MS) lane else null
+        }
+
+        val brandColor = amapRule?.brandColorHex ?: "#1E88E5"
+        val baseParsed = AmapAutoBroadcastParser.buildLiveUpdate(
+            guide = guide,
+            initialRouteMeters = amapAutoInitialRouteMeters,
+            brandColorHex = brandColor,
+            laneDisplay = activeLane,
+            trafficSegments = amapAutoTrafficSegments,
+            nowMillis = now
+        )
+        val parsed = if (isSimulation) {
+            baseParsed.copy(orderKey = "sim:${baseParsed.orderKey}", isSimulation = true)
+        } else {
+            baseParsed
+        }
+
+        val result = publishParsedUpdate(parsed, originalContentIntent = null, nowMillis = now)
+
+        val summaryLine = "${parsed.title} · ${parsed.subText.orEmpty()} · ${parsed.contentText}"
+        if (!isSimulation && (summaryLine != lastAmapAutoSummary) && (now - lastAmapAutoLogMillis >= 6_000L)) {
+            lastAmapAutoLogMillis = now
+            lastAmapAutoSummary = summaryLine
+            stateStore.recordLog(
+                timestampMillis = now,
+                packageName = TargetPackages.AMAP_AUTO,
+                appDisplayName = "高德车机版 (官方广播)",
+                title = parsed.title,
+                text = parsed.contentText,
+                subText = parsed.subText.orEmpty(),
+                bigText = "maneuver=${guide.maneuver.name} segDis=${guide.segRemainDisMeters}m routeDis=${guide.routeRemainDisMeters}m/${guide.routeAllDisMeters}m remainSec=${guide.routeRemainTimeSec}s lane=${activeLane.orEmpty()}",
+                channelId = "amap_auto_broadcast",
+                isOngoing = true,
+                extras = mapOf(
+                    "KEY_TYPE" to "10001",
+                    "SEG_REMAIN_DIS" to guide.segRemainDisMeters.toString(),
+                    "ROUTE_REMAIN_DIS" to guide.routeRemainDisMeters.toString(),
+                    "ROUTE_REMAIN_TIME" to guide.routeRemainTimeSec.toString(),
+                    "NEXT_ROAD_NAME" to guide.nextRoadName.orEmpty(),
+                    "LANE" to activeLane.orEmpty()
+                ),
+                parseSummary = result.parseSummary,
+                matched = result.matched
+            )
+        }
+        return result
+    }
+
+    fun handleAmapAutoLaneUpdate(laneDisplay: String?) {
+        amapAutoLaneState = if (laneDisplay.isNullOrBlank()) {
+            null
+        } else {
+            System.currentTimeMillis() to laneDisplay
+        }
+    }
+
+    fun handleAmapAutoTrafficUpdate(segments: List<TrafficSegment>) {
+        if (segments.isNotEmpty()) {
+            amapAutoTrafficSegments = segments
+        }
+    }
+
+    fun handleAmapAutoNavStarted() {
+        amapAutoInitialRouteMeters = 0
+        amapAutoLaneState = null
+        amapAutoTrafficSegments = emptyList()
+    }
+
+    fun handleAmapAutoNavArrived() {
+        val now = System.currentTimeMillis()
+        val amapRule = ruleRepository.getRuleForPackage(TargetPackages.AMAP)
+        val arrived = AmapAutoBroadcastParser.buildLiveUpdate(
+            guide = AmapAutoEvent.GuideUpdate(
+                maneuver = com.pixellive.bridge.data.model.NavigationManeuver.ARRIVE,
+                segRemainDisMeters = 0,
+                routeRemainDisMeters = 0,
+                routeAllDisMeters = amapAutoInitialRouteMeters,
+                routeRemainTimeSec = 0,
+                nextRoadName = null,
+                curRoadName = null,
+                trafficLightNum = 0,
+                isSimulationNav = false
+            ),
+            initialRouteMeters = amapAutoInitialRouteMeters,
+            brandColorHex = amapRule?.brandColorHex ?: "#1E88E5",
+            nowMillis = now
+        )
+        publishParsedUpdate(arrived, originalContentIntent = null, nowMillis = now)
+        amapAutoInitialRouteMeters = 0
+        amapAutoLaneState = null
+        amapAutoTrafficSegments = emptyList()
+    }
+
+    fun handleAmapAutoNavStopped() {
+        amapAutoInitialRouteMeters = 0
+        amapAutoLaneState = null
+        amapAutoTrafficSegments = emptyList()
+        manualCancelTask("${TargetPackages.AMAP_AUTO}:nav", TargetPackages.AMAP_AUTO)
+    }
+
+    /**
      * Publishes a scheduled 12306 train or Ctrip/airline flight Live Update (T-5h detailed blue card,
      * escalating to prominent amber/crimson gate & countdown card in the last 1 hour).
      */
@@ -299,6 +462,34 @@ class LiveBridgeCoordinator(
             nowMillis = nowMillis
         )
         return result.posted
+    }
+
+    /**
+     * Lost-push fail-safe TTL pruner for Meituan / Ele.me / Didi:
+     * Runs every 60s ONLY while there is an active non-terminal real delivery/ride order.
+     * Clears zombie Live Updates if ETA + 30 min (or last update + 45 min) has elapsed without push.
+     */
+    private fun ensureOrderTtlPrunerRunning() {
+        if (orderTtlPrunerJob?.isActive == true) return
+        orderTtlPrunerJob = scope.launch {
+            while (true) {
+                delay(60_000L)
+                val activeOrders = stateStore.activeTasks.value.filter {
+                    !it.isSimulation &&
+                        (it.category == AppCategory.DELIVERY || it.category == AppCategory.RIDE_HAILING) &&
+                        it.progress < 100
+                }
+                if (activeOrders.isEmpty()) break
+
+                val now = System.currentTimeMillis()
+                activeOrders.forEach { task ->
+                    if (OrderStateReducer.isOrderExpired(task, now)) {
+                        manualCancelTask(task.orderKey, task.packageName)
+                    }
+                }
+            }
+            orderTtlPrunerJob = null
+        }
     }
 
     /**
@@ -424,9 +615,14 @@ class LiveBridgeCoordinator(
         stateStore.removeActiveTask(orderKey)
         stateStore.clearDismissal(orderKey)
         ruleEngine.clearSessionState(orderKey)
-        if (packageName == com.pixellive.bridge.data.TargetPackages.AMAP && !orderKey.startsWith("sim:")) {
+        if (packageName == TargetPackages.AMAP && !orderKey.startsWith("sim:")) {
             lastRichNavUpdate = null
             lastTrafficSegments = emptyList()
+        }
+        if (packageName == TargetPackages.AMAP_AUTO && !orderKey.startsWith("sim:")) {
+            amapAutoInitialRouteMeters = 0
+            amapAutoLaneState = null
+            amapAutoTrafficSegments = emptyList()
         }
         if (!orderKey.startsWith("sim:")) {
             stateStore.clearLatestParsed(packageName)
@@ -454,9 +650,14 @@ class LiveBridgeCoordinator(
             stateStore.removeActiveTask(orderKey)
             stateStore.clearDismissal(orderKey)
             ruleEngine.clearSessionState(orderKey)
-            if (packageName == com.pixellive.bridge.data.TargetPackages.AMAP && !orderKey.startsWith("sim:")) {
+            if (packageName == TargetPackages.AMAP && !orderKey.startsWith("sim:")) {
                 lastRichNavUpdate = null
                 lastTrafficSegments = emptyList()
+            }
+            if (packageName == TargetPackages.AMAP_AUTO && !orderKey.startsWith("sim:")) {
+                amapAutoInitialRouteMeters = 0
+                amapAutoLaneState = null
+                amapAutoTrafficSegments = emptyList()
             }
             if (!orderKey.startsWith("sim:")) {
                 stateStore.clearLatestParsed(packageName)
@@ -471,5 +672,6 @@ class LiveBridgeCoordinator(
 
     companion object {
         private const val RICH_NAV_TTL_MS = 10 * 60_000L
+        private const val AMAP_AUTO_LANE_TTL_MS = 12_000L
     }
 }

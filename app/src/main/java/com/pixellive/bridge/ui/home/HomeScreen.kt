@@ -671,6 +671,13 @@ private fun SimulatorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SimScenarioButton(
+                    label = "高德车机",
+                    icon = Icons.Rounded.DirectionsCar,
+                    accent = Color(0xFF00A86B),
+                    onClick = { onStartSimulation(SimulationScenario.AMAP_AUTO) },
+                    modifier = Modifier.weight(1f)
+                )
+                SimScenarioButton(
                     label = "12306高铁",
                     icon = Icons.Rounded.Navigation,
                     accent = Color(0xFF1D63DC),
@@ -940,7 +947,7 @@ private fun PixelSystemTipsCard() {
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Pixel 必配的 2 项系统设置",
+                        text = "Pixel 必配设置 & 锁屏导航说明",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -956,7 +963,7 @@ private fun PixelSystemTipsCard() {
             }
 
             Text(
-                text = "1. 放行后台保活：将本 App 及高德/美团/饿了么/滴滴的电池用量全部设为「不受限制」。\n2. 开全订单通知通道：进入外卖/打车 App 的系统通知设置，开启「订单进度」「行程提醒」等子通道（仅关闭营销推广）。",
+                text = "1. 放行后台保活：将本 App 及高德/高德车机版/美团/饿了么/滴滴电池用量均设为「不受限制」。\n2. 开全订单通知通道：开启外卖/打车「订单进度」「行程提醒」子通道（仅关闭营销推广）。\n3. 锁屏真·实时导航：在 Pixel 安装高德地图车机版（AMap Auto，可与手机版共存），本 App 已自动监听官方广播，后台与锁屏均可实时刷新转向、精确米数、车道线与路况。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
