@@ -211,7 +211,7 @@ class LiveUpdateRenderer(private val context: Context) {
             // Google Maps navigation style status bar pill: [Direction Arrow Icon] + [19m]
             builder.setShowWhen(false)
             builder.setShortCriticalText(navChipDistance)
-        } else if (showCountdown && parsed.etaMillis != null) {
+        } else if (parsed.category != AppCategory.NAVIGATION && showCountdown && parsed.etaMillis != null) {
             // Live system countdown pill (used for Delivery/Didi >2m and Train/Flight FINAL HOUR!)
             builder.setShowWhen(true)
             builder.setWhen(parsed.etaMillis)

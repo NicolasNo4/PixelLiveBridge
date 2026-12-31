@@ -13,8 +13,8 @@ android {
         applicationId = "com.pixellive.bridge"
         minSdk = 36
         targetSdk = 36
-        versionCode = 11
-        versionName = "2.0.0"
+        versionCode = 12
+        versionName = "2.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
