@@ -64,6 +64,7 @@ class LiveUpdateArtworkFactory(private val context: Context) {
             )
             AppCategory.DELIVERY -> createDeliveryStageIcon(
                 packageName = parsed.packageName,
+                stageId = parsed.stageId,
                 progress = parsed.progress,
                 isTerminal = parsed.isTerminal,
                 brandColor = brandColor
@@ -84,7 +85,7 @@ class LiveUpdateArtworkFactory(private val context: Context) {
     /**
      * Circular high-contrast tracker icon for ProgressStyle.setProgressTrackerIcon.
      * For navigation: forward-facing (pointing right along the route bar) bold Google Maps chevron.
-     * For delivery: cooking pot while preparing (<60%), e-scooter only once rider picks up (>=60%).
+     * For delivery: cooking pot while preparing, e-scooter once rider picks up / delivering.
      */
     fun createTrackerBadgeIcon(parsed: ParsedLiveUpdate, brandColor: Int): Icon {
         val size = 96
@@ -102,6 +103,10 @@ class LiveUpdateArtworkFactory(private val context: Context) {
         canvas.drawCircle(cx, cy, size * 0.48f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
         canvas.drawCircle(cx, cy, size * 0.40f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor })
 
+        val isPreDeliveryStage = parsed.stageId == "delivery_ordered" ||
+            parsed.stageId == "delivery_preparing" ||
+            (parsed.stageId.isBlank() && parsed.progress < 66)
+
         if (parsed.category == AppCategory.NAVIGATION) {
             // Bold forward-facing navigation chevron pointing right along the progress track
             val arrowPath = Path().apply {
@@ -115,7 +120,7 @@ class LiveUpdateArtworkFactory(private val context: Context) {
                 color = Color.WHITE
                 style = Paint.Style.FILL
             })
-        } else if (parsed.category == AppCategory.DELIVERY && parsed.progress < 60 && !parsed.isTerminal) {
+        } else if (parsed.category == AppCategory.DELIVERY && isPreDeliveryStage && !parsed.isTerminal) {
             // Cute mini cooking pot glyph inside tracker dot during order accepted / preparing stages
             val glyphTint = if (isVeryBrightColor(fillColor)) Color.parseColor("#1C1B1F") else Color.WHITE
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = glyphTint; style = Paint.Style.FILL }
@@ -137,14 +142,27 @@ class LiveUpdateArtworkFactory(private val context: Context) {
         return Icon.createWithBitmap(bitmap)
     }
 
-    fun createStartBadgeIcon(brandColor: Int): Icon {
-        val size = 56
+    fun createStartBadgeIcon(brandColor: Int, category: AppCategory = AppCategory.NAVIGATION): Icon {
+        val size = 64
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = size / 2f
         val cy = size / 2f
-        canvas.drawCircle(cx, cy, size * 0.40f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-        canvas.drawCircle(cx, cy, size * 0.27f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = brandColor })
+        canvas.drawCircle(cx, cy, size * 0.44f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        canvas.drawCircle(cx, cy, size * 0.35f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = brandColor })
+        if (category == AppCategory.DELIVERY) {
+            // Crisp "¥" order-paid emblem matching Meituan's Node 1
+            val textColor = if (isVeryBrightColor(brandColor)) Color.parseColor("#1C1B1F") else Color.WHITE
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = textColor
+                textSize = 28f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = textPaint.fontMetrics
+            val baseline = cy - (fm.ascent + fm.descent) / 2f
+            canvas.drawText("¥", cx, baseline, textPaint)
+        }
         return Icon.createWithBitmap(bitmap)
     }
 
@@ -742,6 +760,7 @@ class LiveUpdateArtworkFactory(private val context: Context) {
      */
     private fun createDeliveryStageIcon(
         packageName: String,
+        stageId: String,
         progress: Int,
         isTerminal: Boolean,
         brandColor: Int
@@ -749,12 +768,17 @@ class LiveUpdateArtworkFactory(private val context: Context) {
         val size = 192
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val isMeituan = packageName == com.pixellive.bridge.data.TargetPackages.MEITUAN
+        val isMeituan = packageName == com.pixellive.bridge.data.TargetPackages.MEITUAN ||
+            packageName == com.pixellive.bridge.data.TargetPackages.MEITUAN_TAKEOUT
 
         when {
             isTerminal || progress >= 100 -> drawDeliveredBagIllustration(canvas, brandColor)
-            progress >= 60 -> drawCartoonRiderIllustration(canvas, isMeituan, brandColor)
-            progress >= 30 -> drawCookingPotIllustration(canvas, brandColor)
+            stageId == "delivery_ordered" -> drawStoreOrderIllustration(canvas, brandColor)
+            stageId == "delivery_preparing" -> drawCookingPotIllustration(canvas, brandColor)
+            stageId == "delivery_delivering" || stageId == "delivery_arriving" ->
+                drawCartoonRiderIllustration(canvas, isMeituan, brandColor)
+            progress >= 66 -> drawCartoonRiderIllustration(canvas, isMeituan, brandColor)
+            progress >= 33 -> drawCookingPotIllustration(canvas, brandColor)
             else -> drawStoreOrderIllustration(canvas, brandColor)
         }
         return Icon.createWithBitmap(bitmap)

@@ -293,12 +293,15 @@ class LiveUpdateRenderer(private val context: Context) {
                 }
             }
         } else if (parsed.category == AppCategory.DELIVERY || parsed.category == AppCategory.RIDE_HAILING) {
-            // Clean continuous high-saturation brand bar for Meituan, Ele.me, and Didi
+            // 4-stage milestone progress bar matching Meituan's own UI:
+            // [0% Start (¥)] ---33--- (● 33% 备餐) ---33--- (● 66% 配送) ---34--- [100% End (✓)]
+            // setStyledByProgress(true) renders completed track in vibrant Meituan Yellow (#FFD000) / brand color
+            // and remaining track in clean soft grey!
             val barColor = if (parsed.isTerminal) smoothGreen else brandColor
             segments = listOf(
-                Notification.ProgressStyle.Segment(100)
-                    .setId(1)
-                    .setColor(barColor)
+                Notification.ProgressStyle.Segment(33).setId(1).setColor(barColor),
+                Notification.ProgressStyle.Segment(33).setId(2).setColor(barColor),
+                Notification.ProgressStyle.Segment(34).setId(3).setColor(barColor)
             )
             startDotColor = barColor
         } else if (parsed.trafficSegments.isNotEmpty()) {
@@ -332,18 +335,32 @@ class LiveUpdateRenderer(private val context: Context) {
             startDotColor = smoothGreen
         }
 
-        val startIcon = artworkFactory.createStartBadgeIcon(startDotColor)
+        val startIcon = artworkFactory.createStartBadgeIcon(startDotColor, parsed.category)
         val trackerIcon = artworkFactory.createTrackerBadgeIcon(parsed, brandColor)
         val endIcon = artworkFactory.createEndBadgeIcon(parsed.category)
 
-        // setStyledByProgress(false) renders the ENTIRE bar at full thickness and 100% saturation.
-        return Notification.ProgressStyle()
-            .setStyledByProgress(false)
+        val isFourStageOrder = parsed.category == AppCategory.DELIVERY ||
+            parsed.category == AppCategory.RIDE_HAILING
+        val style = Notification.ProgressStyle()
+            // Delivery & Ride use styledByProgress=true (vibrant Meituan Yellow completed + soft grey remaining);
+            // Navigation & Travel use styledByProgress=false so full traffic/urgency colors remain vivid.
+            .setStyledByProgress(isFourStageOrder)
             .setProgressSegments(segments)
             .setProgress(parsed.progress.coerceIn(0, 100))
             .setProgressStartIcon(startIcon)
             .setProgressTrackerIcon(trackerIcon)
             .setProgressEndIcon(endIcon)
+
+        if (isFourStageOrder) {
+            val pointColor = if (parsed.isTerminal) smoothGreen else brandColor
+            style.setProgressPoints(
+                listOf(
+                    Notification.ProgressStyle.Point(33).setId(1).setColor(pointColor),
+                    Notification.ProgressStyle.Point(66).setId(2).setColor(pointColor)
+                )
+            )
+        }
+        return style
     }
 
     /**

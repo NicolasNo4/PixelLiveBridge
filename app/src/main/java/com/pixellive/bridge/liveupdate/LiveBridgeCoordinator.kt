@@ -182,7 +182,8 @@ class LiveBridgeCoordinator(
                 val timeProgress = OrderStateReducer.computeTimeBasedProgress(
                     virtualStartMillis = virtualStart,
                     etaMillis = reduced.etaMillis,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    stageId = reduced.stageId
                 )
                 reduced.copy(progress = timeProgress)
             } else {
@@ -595,7 +596,8 @@ class LiveBridgeCoordinator(
                     val nextProg = OrderStateReducer.computeTimeBasedProgress(
                         virtualStartMillis = virtualStart,
                         etaMillis = etaMs,
-                        nowMillis = now
+                        nowMillis = now,
+                        stageId = latest.stageId
                     )
                     if (nextProg != latest.progress) {
                         val updated = latest.copy(progress = nextProg)

@@ -40,7 +40,7 @@ object DefaultRules {
 
     val BRAND_COLOR_SWATCHES = listOf(
         "#1E88E5" to "高德蓝",
-        "#FFC300" to "美团黄",
+        "#FFD000" to "美团黄",
         "#0096FF" to "饿了么蓝",
         "#FF7D00" to "滴滴橙",
         "#34A853" to "Pixel 绿",
@@ -50,7 +50,7 @@ object DefaultRules {
     )
 
     fun createDefaultConfig(): BridgeRulesConfig = BridgeRulesConfig(
-        version = 5,
+        version = 6,
         phase2AccessibilityEnabled = false,
         apps = listOf(
             amapRule(),
@@ -110,7 +110,7 @@ object DefaultRules {
         displayName = "美团",
         category = AppCategory.DELIVERY,
         enabled = true,
-        brandColorHex = "#FFC300",
+        brandColorHex = "#FFD000",
         autoHideOriginal = false,
         hideStrategy = HideStrategy.SNOOZE,
         snoozeDurationMinutes = 15,
@@ -118,8 +118,8 @@ object DefaultRules {
         etaTimeRegex = DEFAULT_ETA_TIME_REGEX,
         etaMinutesRegex = DEFAULT_ETA_MINUTES_REGEX,
         distanceRegex = DEFAULT_DELIVERY_DISTANCE_REGEX,
-        segmentLengths = listOf(20, 25, 30, 25),
-        pointPositions = listOf(20, 45, 75, 90)
+        segmentLengths = listOf(33, 33, 34),
+        pointPositions = listOf(33, 66)
     )
 
     fun elemeRule(): AppRuleConfig = AppRuleConfig(
@@ -135,8 +135,8 @@ object DefaultRules {
         etaTimeRegex = DEFAULT_ETA_TIME_REGEX,
         etaMinutesRegex = DEFAULT_ETA_MINUTES_REGEX,
         distanceRegex = DEFAULT_DELIVERY_DISTANCE_REGEX,
-        segmentLengths = listOf(20, 25, 30, 25),
-        pointPositions = listOf(20, 45, 75, 90)
+        segmentLengths = listOf(33, 33, 34),
+        pointPositions = listOf(33, 66)
     )
 
     fun didiRule(): AppRuleConfig = AppRuleConfig(
@@ -201,8 +201,8 @@ object DefaultRules {
         etaMinutesRegex = DEFAULT_ETA_MINUTES_REGEX,
         distanceRegex = DEFAULT_DELIVERY_DISTANCE_REGEX,
         licensePlateRegex = DEFAULT_LICENSE_PLATE_REGEX,
-        segmentLengths = listOf(15, 30, 25, 30),
-        pointPositions = listOf(15, 45, 70, 85)
+        segmentLengths = listOf(33, 33, 34),
+        pointPositions = listOf(33, 66)
     )
 
     private fun deliveryStages(): List<StageRule> = listOf(

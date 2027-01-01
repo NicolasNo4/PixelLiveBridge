@@ -50,10 +50,17 @@ class RuleRepository(context: Context) {
         val upgradedApps = loaded.apps.map { existing ->
             val def = defaultsByPkg[existing.packageName]
             if (def != null) {
-                // Upgrade stage keywords, dotted license plate regex & distance regex while preserving user toggles & brand color
+                val upgradedColor = if (existing.packageName == TargetPackages.MEITUAN &&
+                    existing.brandColorHex.equals("#FFC300", ignoreCase = true)
+                ) {
+                    def.brandColorHex
+                } else {
+                    existing.brandColorHex
+                }
+                // Upgrade stage keywords, 4-stage segments/points & bright Meituan yellow while preserving user toggles
                 def.copy(
                     enabled = existing.enabled,
-                    brandColorHex = existing.brandColorHex,
+                    brandColorHex = upgradedColor,
                     autoHideOriginal = existing.autoHideOriginal,
                     hideStrategy = existing.hideStrategy,
                     snoozeDurationMinutes = existing.snoozeDurationMinutes
@@ -131,6 +138,6 @@ class RuleRepository(context: Context) {
 
     companion object {
         private const val CONFIG_FILE_NAME = "rules_config.json"
-        private const val CURRENT_SCHEMA_VERSION = 5
+        private const val CURRENT_SCHEMA_VERSION = 6
     }
 }

@@ -721,12 +721,28 @@ class RuleEngineTest {
             etaMillis = timeAt(9, 14),
             nowMillis = timeAt(8, 51)
         )
-        val progAt854 = com.pixellive.bridge.engine.OrderStateReducer.computeTimeBasedProgress(
+        val progOrdered = com.pixellive.bridge.engine.OrderStateReducer.computeTimeBasedProgress(
             virtualStartMillis = virtualStart,
             etaMillis = timeAt(9, 14),
-            nowMillis = timeAt(8, 54)
+            nowMillis = timeAt(8, 54),
+            stageId = "delivery_ordered"
         )
-        assertTrue("Expected time progress at 19m left to be 20..35%, was $progAt854", progAt854 in 20..35)
+        assertTrue("Expected ordered stage progress in 10..31%, was $progOrdered", progOrdered in 10..31)
+
+        val progDeliveringEarly = com.pixellive.bridge.engine.OrderStateReducer.computeTimeBasedProgress(
+            virtualStartMillis = virtualStart,
+            etaMillis = timeAt(9, 14),
+            nowMillis = timeAt(8, 54),
+            stageId = "delivery_delivering"
+        )
+        val progDeliveringLater = com.pixellive.bridge.engine.OrderStateReducer.computeTimeBasedProgress(
+            virtualStartMillis = virtualStart,
+            etaMillis = timeAt(9, 14),
+            nowMillis = timeAt(9, 6),
+            stageId = "delivery_delivering"
+        )
+        assertTrue("Expected early delivering near Node 3 (66..78%), was $progDeliveringEarly", progDeliveringEarly in 66..78)
+        assertTrue("Expected later delivering closer to 95%, was $progDeliveringLater", progDeliveringLater > progDeliveringEarly && progDeliveringLater <= 95)
 
         // Step 5: Rider within 500m promotes cleanly to "即将送达"
         val nearArriving = localEngine.parse(

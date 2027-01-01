@@ -189,21 +189,35 @@ object OrderStateReducer {
     }
 
     /**
-     * Computes smooth 0..95% progress strictly following elapsed time between [virtualStartMillis]
-     * and [etaMillis] for Delivery & Ride orders (caps at 95% until terminal "已送达/已到达" arrives).
+     * Computes smooth progress strictly following elapsed time inside the active 4-node stage
+     * matching Meituan's 4-stage progress bar:
+     * - Stage 1 (已接单 / 呼叫中): 8..31% (between Node 1 at 0% and Node 2 at 33%)
+     * - Stage 2 (备餐中 / 司机赶来): 34..64% (between Node 2 at 33% and Node 3 at 66%)
+     * - Stage 3 (配送中 / 行程中): 66..95% (starts at Node 3 at 66% and glides smoothly toward 100% with ETA!)
+     * - Stage 4 (已送达 / 已到达): 100%
      */
     fun computeTimeBasedProgress(
         virtualStartMillis: Long,
         etaMillis: Long,
         nowMillis: Long,
+        stageId: String = "",
         minFloor: Int = 8,
         maxCap: Int = 95
     ): Int {
-        if (nowMillis >= etaMillis) return maxCap
+        val (stageMin, stageMax) = when (stageId) {
+            "delivery_ordered", "ride_calling" -> 10 to 31
+            "delivery_preparing", "ride_pickup" -> 35 to 64
+            "delivery_delivering", "ride_arrived_pickup", "ride_in_trip" -> 66 to 95
+            "delivery_arriving" -> 88 to 95
+            "delivery_delivered", "delivery_cancelled", "ride_arrived_dest", "ride_cancelled" -> return 100
+            else -> minFloor to maxCap
+        }
+        if (nowMillis >= etaMillis) return stageMax
         val totalSpan = (etaMillis - virtualStartMillis).coerceAtLeast(60_000L)
         val elapsed = (nowMillis - virtualStartMillis).coerceAtLeast(0L)
         val ratio = (elapsed.toDouble() / totalSpan.toDouble()).coerceIn(0.0, 1.0)
-        return (ratio * 100.0).toInt().coerceIn(minFloor, maxCap)
+        // Map global time fraction smoothly across the active stage band [stageMin .. stageMax]
+        return (stageMin + (stageMax - stageMin) * ratio).toInt().coerceIn(stageMin, stageMax)
     }
 
     private fun stageRank(stageId: String): Int = when (stageId) {
