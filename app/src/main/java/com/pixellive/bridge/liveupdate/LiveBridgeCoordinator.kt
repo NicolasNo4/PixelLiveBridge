@@ -38,8 +38,10 @@ class LiveBridgeCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val autoCancelJobs = ConcurrentHashMap<String, Job>()
+    private val orderVirtualStartByKey = ConcurrentHashMap<String, Long>()
     private var navWatchdogJob: Job? = null
     private var orderTtlPrunerJob: Job? = null
+    private var orderTimeProgressJob: Job? = null
 
     @Volatile
     private var ongoingCheckProvider: ((String) -> Boolean)? = null
@@ -129,6 +131,7 @@ class LiveBridgeCoordinator(
         // Merge with previous state:
         // - For Amap phone navigation: keep rich accessibility data from being wiped by generic "正在导航>>"
         // - For Meituan / Ele.me / Didi: apply OrderStateReducer (Sticky Merge + Monotonic guard + Driver Reassign reset)
+        //   AND drive the progress bar proportionally from actual elapsed time toward ETA so it never jumps to 90% with 19 min left!
         val parsed = if (!isSimulation && rawParsed.category == AppCategory.NAVIGATION) {
             val isRich = hasRichNavDetails(rawParsed)
             if (isRich) {
@@ -153,11 +156,38 @@ class LiveBridgeCoordinator(
             }
         } else if (!isSimulation && (rawParsed.category == AppCategory.DELIVERY || rawParsed.category == AppCategory.RIDE_HAILING)) {
             val prev = stateStore.getLatestParsed(rawParsed.packageName)
-            OrderStateReducer.reduce(
+            val reduced = OrderStateReducer.reduce(
                 previous = prev,
                 incoming = rawParsed,
                 rawText = input.combinedText
             )
+            if (reduced.isTerminal) {
+                orderVirtualStartByKey.remove(reduced.orderKey)
+                reduced
+            } else if (reduced.etaMillis != null && reduced.etaMillis > nowMillis) {
+                // Anchor virtual start time once per active order (reset if new order or Didi reassigned)
+                val isFreshOrder = prev == null || prev.isTerminal ||
+                    (reduced.category == AppCategory.RIDE_HAILING &&
+                        prev.licensePlate != null && reduced.licensePlate != null &&
+                        prev.licensePlate != reduced.licensePlate)
+                val virtualStart = if (isFreshOrder || !orderVirtualStartByKey.containsKey(reduced.orderKey)) {
+                    OrderStateReducer.computeVirtualStartMillis(
+                        stageProgress = rawParsed.progress,
+                        etaMillis = reduced.etaMillis,
+                        nowMillis = nowMillis
+                    ).also { orderVirtualStartByKey[reduced.orderKey] = it }
+                } else {
+                    orderVirtualStartByKey[reduced.orderKey]!!
+                }
+                val timeProgress = OrderStateReducer.computeTimeBasedProgress(
+                    virtualStartMillis = virtualStart,
+                    etaMillis = reduced.etaMillis,
+                    nowMillis = nowMillis
+                )
+                reduced.copy(progress = timeProgress)
+            } else {
+                reduced
+            }
         } else {
             rawParsed
         }
@@ -178,6 +208,9 @@ class LiveBridgeCoordinator(
                 ensureNavWatchdogRunning(parsed.orderKey, parsed.packageName)
             } else if ((parsed.category == AppCategory.DELIVERY || parsed.category == AppCategory.RIDE_HAILING) && !parsed.isTerminal) {
                 ensureOrderTtlPrunerRunning()
+                if (parsed.etaMillis != null) {
+                    ensureOrderTimeProgressTickerRunning()
+                }
             }
         }
         return result
@@ -529,6 +562,56 @@ class LiveBridgeCoordinator(
     }
 
     /**
+     * Smoothly updates Delivery (Meituan / Ele.me) and Ride-Hailing (Didi) progress bar every 30s
+     * to track actual elapsed time toward the real ETA (capped at 95% until terminal arrival).
+     * Strictly NEVER runs for Amap navigation.
+     */
+    private fun ensureOrderTimeProgressTickerRunning() {
+        if (orderTimeProgressJob?.isActive == true) return
+        orderTimeProgressJob = scope.launch {
+            while (true) {
+                delay(30_000L)
+                val activeOrders = stateStore.activeTasks.value.filter {
+                    !it.isSimulation &&
+                        (it.category == AppCategory.DELIVERY || it.category == AppCategory.RIDE_HAILING) &&
+                        it.progress < 100 &&
+                        it.etaMillis != null
+                }
+                if (activeOrders.isEmpty()) break
+
+                val now = System.currentTimeMillis()
+                activeOrders.forEach { task ->
+                    val etaMs = task.etaMillis ?: return@forEach
+                    val latest = stateStore.getLatestParsed(task.packageName) ?: return@forEach
+                    if (latest.orderKey != task.orderKey || latest.isTerminal) return@forEach
+
+                    val virtualStart = orderVirtualStartByKey[task.orderKey]
+                        ?: OrderStateReducer.computeVirtualStartMillis(
+                            stageProgress = latest.progress,
+                            etaMillis = etaMs,
+                            nowMillis = now
+                        ).also { orderVirtualStartByKey[task.orderKey] = it }
+
+                    val nextProg = OrderStateReducer.computeTimeBasedProgress(
+                        virtualStartMillis = virtualStart,
+                        etaMillis = etaMs,
+                        nowMillis = now
+                    )
+                    if (nextProg != latest.progress) {
+                        val updated = latest.copy(progress = nextProg)
+                        publishParsedUpdate(
+                            parsed = updated,
+                            originalContentIntent = stateStore.getOriginalContentIntent(updated.orderKey),
+                            nowMillis = now
+                        )
+                    }
+                }
+            }
+            orderTimeProgressJob = null
+        }
+    }
+
+    /**
      * Lightweight watchdog active ONLY while a real navigation Live Update is on screen.
      * Checks every 2.5s whether Amap still has an active ongoing notification; if Amap closed
      * navigation (or was force-stopped), immediately clears the Live Update & status bar pill.
@@ -647,6 +730,7 @@ class LiveBridgeCoordinator(
 
     fun manualCancelTask(orderKey: String, packageName: String) {
         cancelScheduledAutoCancel(orderKey)
+        orderVirtualStartByKey.remove(orderKey)
         renderer.cancelLiveUpdate(orderKey)
         stateStore.removeActiveTask(orderKey)
         stateStore.clearDismissal(orderKey)
@@ -682,6 +766,7 @@ class LiveBridgeCoordinator(
         cancelScheduledAutoCancel(orderKey)
         autoCancelJobs[orderKey] = scope.launch {
             delay(delaySeconds * 1000L)
+            orderVirtualStartByKey.remove(orderKey)
             renderer.cancelLiveUpdate(orderKey)
             stateStore.removeActiveTask(orderKey)
             stateStore.clearDismissal(orderKey)

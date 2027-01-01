@@ -131,6 +131,6 @@ class RuleRepository(context: Context) {
 
     companion object {
         private const val CONFIG_FILE_NAME = "rules_config.json"
-        private const val CURRENT_SCHEMA_VERSION = 4
+        private const val CURRENT_SCHEMA_VERSION = 5
     }
 }

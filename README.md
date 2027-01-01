@@ -2,13 +2,13 @@
 
 [![Android 16+](https://img.shields.io/badge/Android-16%2B%20(API%2036)-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/16/features/progress-centric-notifications)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20%2B%20Material%203-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Version](https://img.shields.io/badge/Release-v2.2.0-1A73E8)](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
+[![Version](https://img.shields.io/badge/Release-v2.2.1-1A73E8)](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
 [![APK Size](https://img.shields.io/badge/APK-2.6%20MB%20%E5%85%8D%20Root-00C853)](https://github.com/NicolasNo4/PixelLiveBridge/raw/main/PixelLiveBridge.apk)
 
 **Pixel Live Bridge** 是一款专为 **Pixel / Android 16+（API 36）** 打造的**免 Root 实况通知桥接器**（推荐配合 Shizuku 一键配置）。  
 它实时监听 **高德地图（手机版 + 车机版官方广播）、滴滴出行、美团 / 美团外卖独立版、饿了么** 以及 **铁路 12306 / 携程旅行 / 航司航班**，将国内主流出行、外卖与高铁/航班行程转译为 **Android 16 原生 Live Updates（`Notification.ProgressStyle`）**，直接在 **状态栏胶囊、锁屏顶部、下拉通知栏置顶** 展示。
 
-> ### 📦 立即下载安装（v2.2.0 · 精简签名 Release APK）
+> ### 📦 立即下载安装（v2.2.1 · 精简签名 Release APK）
 > - **一键直接下载**：👉 **[点击下载 PixelLiveBridge.apk](https://github.com/NicolasNo4/PixelLiveBridge/raw/main/PixelLiveBridge.apk)**
 > - **GitHub 文件页**：[查看 PixelLiveBridge.apk](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
 

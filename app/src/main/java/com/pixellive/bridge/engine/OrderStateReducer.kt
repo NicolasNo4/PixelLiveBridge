@@ -47,7 +47,12 @@ object OrderStateReducer {
             return incoming
         }
 
-        val regressed = !incoming.isTerminal && incoming.progress < previous.progress
+        val prevRank = stageRank(previous.stageId)
+        val incRank = stageRank(incoming.stageId)
+        val regressed = !incoming.isTerminal && when {
+            prevRank > 0 && incRank > 0 -> incRank < prevRank
+            else -> incoming.progress < previous.progress
+        }
 
         val effectiveStageId = if (regressed) previous.stageId else incoming.stageId
         val effectiveStageLabel = if (regressed) previous.stageLabel else incoming.stageLabel
@@ -147,6 +152,67 @@ object OrderStateReducer {
         val deadline = task.etaMillis?.plus(TTL_AFTER_ETA_MS)
             ?: (task.updatedAtMillis + TTL_WITHOUT_ETA_MS)
         return nowMillis > deadline
+    }
+
+    /**
+     * Anchors a realistic virtual order start time when an active Delivery or Ride order is first seen
+     * with an ETA, so the progress bar follows actual elapsed time instead of jumping to 75%/90%
+     * while 19+ minutes still remain.
+     */
+    fun computeVirtualStartMillis(
+        stageProgress: Int,
+        etaMillis: Long,
+        nowMillis: Long
+    ): Long {
+        val remainingMs = (etaMillis - nowMillis).coerceAtLeast(60_000L)
+        return when {
+            stageProgress <= 20 -> {
+                // Just accepted: place marker near ~12-15%
+                val backMs = (remainingMs * 0.16).toLong().coerceAtLeast(2 * 60_000L)
+                nowMillis - backMs
+            }
+            stageProgress <= 45 -> {
+                // Preparing / Driver en route: place marker near ~22-30%
+                val backMs = (remainingMs * 0.32).toLong().coerceAtLeast(4 * 60_000L)
+                nowMillis - backMs
+            }
+            stageProgress <= 75 -> {
+                // Delivering: anchor to a realistic ~28-30 min total delivery window so 19 min left -> ~32%
+                val totalSpan = maxOf(remainingMs + 7 * 60_000L, 28 * 60_000L)
+                etaMillis - totalSpan
+            }
+            else -> {
+                val totalSpan = maxOf(remainingMs + 18 * 60_000L, 25 * 60_000L)
+                etaMillis - totalSpan
+            }
+        }
+    }
+
+    /**
+     * Computes smooth 0..95% progress strictly following elapsed time between [virtualStartMillis]
+     * and [etaMillis] for Delivery & Ride orders (caps at 95% until terminal "已送达/已到达" arrives).
+     */
+    fun computeTimeBasedProgress(
+        virtualStartMillis: Long,
+        etaMillis: Long,
+        nowMillis: Long,
+        minFloor: Int = 8,
+        maxCap: Int = 95
+    ): Int {
+        if (nowMillis >= etaMillis) return maxCap
+        val totalSpan = (etaMillis - virtualStartMillis).coerceAtLeast(60_000L)
+        val elapsed = (nowMillis - virtualStartMillis).coerceAtLeast(0L)
+        val ratio = (elapsed.toDouble() / totalSpan.toDouble()).coerceIn(0.0, 1.0)
+        return (ratio * 100.0).toInt().coerceIn(minFloor, maxCap)
+    }
+
+    private fun stageRank(stageId: String): Int = when (stageId) {
+        "delivery_ordered", "ride_calling" -> 1
+        "delivery_preparing", "ride_pickup" -> 2
+        "delivery_delivering", "ride_arrived_pickup" -> 3
+        "delivery_arriving", "ride_in_trip" -> 4
+        "delivery_delivered", "delivery_cancelled", "ride_arrived_dest", "ride_cancelled" -> 5
+        else -> 0
     }
 
     private fun normalizePlate(plate: String): String =

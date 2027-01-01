@@ -18,6 +18,7 @@ class RuleEngine(
     private val lastKnownLicensePlateByOrder = ConcurrentHashMap<String, String>()
     private val lastKnownVehicleInfoByOrder = ConcurrentHashMap<String, String>()
     private val lastKnownMerchantByOrder = ConcurrentHashMap<String, String>()
+    private val orderVirtualStartByOrder = ConcurrentHashMap<String, Long>()
 
     fun parse(
         input: RawNotificationInput,
@@ -49,6 +50,7 @@ class RuleEngine(
         lastKnownLicensePlateByOrder.remove(orderKey)
         lastKnownVehicleInfoByOrder.remove(orderKey)
         lastKnownMerchantByOrder.remove(orderKey)
+        orderVirtualStartByOrder.remove(orderKey)
     }
 
     private fun buildOrderKey(
@@ -431,7 +433,7 @@ class RuleEngine(
                 progress = 100,
                 title = "订单已取消",
                 contentText = "该外卖订单已取消或退款，15秒后自动清除",
-                subText = extractMerchantName(fullText) ?: rule.displayName,
+                subText = extractMerchantName(fullText, input.title) ?: rule.displayName,
                 shortCriticalText = "已取消",
                 etaMillis = null,
                 etaDisplay = null,
@@ -445,7 +447,7 @@ class RuleEngine(
             )
         }
 
-        val matchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: return null
+        val rawMatchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: return null
         val eta = EtaTimeParser.extractEta(
             text = fullText,
             etaTimeRegexPattern = rule.etaTimeRegex,
@@ -454,7 +456,15 @@ class RuleEngine(
             timeZone = timeZone
         )
         val distance = EtaTimeParser.extractDistance(fullText, rule.distanceRegex)
-        val extractedMerchant = extractMerchantName(fullText)
+        // Promote "配送中" -> "即将送达" automatically ONLY when the rider is genuinely close (<= 500m)
+        val matchedStage = if (rawMatchedStage.id == "delivery_delivering" &&
+            distance != null && distance.meters in 1.0..500.0
+        ) {
+            rule.stages.firstOrNull { it.id == "delivery_arriving" } ?: rawMatchedStage
+        } else {
+            rawMatchedStage
+        }
+        val extractedMerchant = extractMerchantName(fullText, input.title)
         if (!extractedMerchant.isNullOrBlank()) {
             lastKnownMerchantByOrder[orderKey] = extractedMerchant
         }
@@ -660,17 +670,30 @@ class RuleEngine(
         return null
     }
 
-    private fun extractMerchantName(text: String): String? {
-        val genericWords = setOf("商家", "商户", "您的", "订单", "骑手", "外卖", "门店", "餐厅", "店铺", "商品")
+    private fun extractMerchantName(text: String, notificationTitle: String = ""): String? {
+        val genericWords = setOf(
+            "商家", "商户", "您的", "订单", "骑手", "外卖", "门店", "餐厅", "店铺", "商品",
+            "美团", "美团外卖", "美团买药", "美团闪购", "饿了么", "淘宝闪购", "系统通知", "订单通知"
+        )
         val bracketed = MERCHANT_BRACKET_REGEX.findAll(text)
             .mapNotNull { it.groupValues.getOrNull(1)?.trim() }
-            .firstOrNull { it.length in 2..16 && it !in genericWords }
+            .firstOrNull { it.length in 2..20 && it !in genericWords }
         if (!bracketed.isNullOrBlank()) return bracketed
 
         val storeSuffix = MERCHANT_STORE_REGEX.findAll(text)
             .mapNotNull { it.groupValues.getOrNull(1)?.trim() }
-            .firstOrNull { it.length in 2..18 && it !in genericWords }
+            .firstOrNull { it.length in 2..20 && it !in genericWords }
         if (!storeSuffix.isNullOrBlank()) return storeSuffix
+
+        // Real Meituan / Flash / Medicine notifications often put the exact store name in EXTRA_TITLE
+        // (e.g. "海王星辰(博印名邸店.隐形眼镜)" or "瑞幸咖啡(中关村店)")
+        val cleanTitle = notificationTitle.trim()
+        if (cleanTitle.length in 2..24 &&
+            cleanTitle !in genericWords &&
+            !GENERIC_STATUS_TITLE_REGEX.containsMatchIn(cleanTitle)
+        ) {
+            return cleanTitle
+        }
         return null
     }
 
@@ -739,16 +762,19 @@ class RuleEngine(
         private val VEHICLE_BRAND_MODEL_REGEX = Regex(
             """(?:比亚迪|广汽埃安|埃安|荣威|大众|丰田|本田|日产|特斯拉|小米|蔚来|小鹏|理想|极氪|红旗|吉利|长安|奇瑞|北汽|现代|起亚|别克|雪佛兰|宝马|奔驰|奥迪|曹操|几何|深蓝|哪吒|零跑|问界|智界|极狐|启辰|传祺|东风|五菱|宝骏)[\u4e00-\u9fa5A-Za-z0-9·\-]{1,10}"""
         )
-        private val MERCHANT_BRACKET_REGEX = Regex("""【([^】]{2,16})】""")
-        private val MERCHANT_STORE_REGEX = Regex("""([\u4e00-\u9fa5A-Za-z0-9]{2,10}(?:\([^)]{2,8}\))?)已接单""")
+        private val MERCHANT_BRACKET_REGEX = Regex("""【([^】]{2,20})】""")
+        private val MERCHANT_STORE_REGEX = Regex("""([\u4e00-\u9fa5A-Za-z0-9]{2,12}(?:\([^)]{2,10}\))?)已接单""")
+        private val GENERIC_STATUS_TITLE_REGEX = Regex(
+            """(已接单|备餐|出餐|取餐|配送|送达|送出|已完成|已取消|已放至|外卖柜|正在|即将|骑手|小哥|订单|通知|提醒|支付|退款)"""
+        )
         private val MARKETING_NOISE_REGEX = Regex(
             """(红包|神券|满减|立减|限时|签到|活动|特惠活动|限时特惠|特惠券|免费领|大额券|邀请好友|借钱|买菜|拼好饭广告|优惠券|返现|下单立省|外卖节|领券)"""
         )
         private val STRONG_ORDER_VERB_REGEX = Regex(
-            """(骑手|司机|师傅|上车点|备餐|出餐|取餐|配送中|正赶往|正赶来|已到达|已送达|行程中|已接单|距您|距离您|已取消|已退款|正在呼叫|呼叫中|派单中|为您派单|快车|专车|顺风车|出租车)"""
+            """(骑手|小哥|配送员|司机|师傅|上车点|备餐|出餐|拣货|打包|取餐|配送|派送|送出|飞奔|正赶往|正赶来|已到达|已送达|行程中|已接单|距您|距离您|已取消|已退款|正在呼叫|呼叫中|派单中|为您派单|快车|专车|顺风车|出租车)"""
         )
         private val ORDER_LIFECYCLE_VERB_REGEX = Regex(
-            """(接单|出餐|备餐|取餐|配送|送达|呼叫|赶来|到达|上车|行程|取消|派单|骑手|司机|师傅|距您|距离您|退款|已完成|下单|更换司机|改派|放至|外卖柜|支付|快车|专车)"""
+            """(接单|出餐|备餐|拣货|打包|取餐|配送|派送|送出|送达|呼叫|赶来|到达|上车|行程|取消|派单|骑手|小哥|配送员|司机|师傅|距您|距离您|退款|已完成|下单|更换司机|改派|放至|外卖柜|支付|快车|专车|签收|飞奔)"""
         )
         private val ORDER_CANCELLED_REGEX = Regex(
             """(订单已取消|已取消订单|行程已取消|已退单|退款成功|订单已退款|订单关闭)"""

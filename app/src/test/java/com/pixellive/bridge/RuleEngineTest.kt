@@ -660,4 +660,84 @@ class RuleEngineTest {
         assertFalse(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.2.0", "2.2.0"))
         assertFalse(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.1.9", "2.2.0"))
     }
+
+    @Test
+    fun meituan_realScreenshotSentOut_andMerchantFromTitle() {
+        val now = timeAt(8, 51)
+        val localEngine = RuleEngine(tz)
+        val meituanRule = DefaultRules.meituanRule()
+
+        // Step 1: Initial accepted order with ETA 09:14
+        val accepted = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "商家已接单",
+                text = "预计 09:14 送达"
+            ),
+            rule = meituanRule,
+            nowMillis = now
+        )!!
+        assertEquals(20, accepted.progress)
+
+        // Step 2: Exact real Meituan Flash/Medicine notification from user's Pixel screenshot
+        val sentOutRaw = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "海王星辰(博印名邸店.隐形眼镜)",
+                text = "[2条]亲，您的订单已送出，配送小哥正如脱缰的野马飞奔到您身边，请您准备签收，如果您遇到任何问题..."
+            ),
+            rule = meituanRule,
+            nowMillis = now + 60_000L
+        )
+        assertNotNull(sentOutRaw)
+        assertEquals(75, sentOutRaw!!.progress)
+        assertEquals("配送中", sentOutRaw.stageLabel)
+        assertEquals("海王星辰(博印名邸店.隐形眼镜)", sentOutRaw.merchantName)
+        assertFalse(sentOutRaw.isTerminal)
+
+        // Step 3: Sticky merge preserves ETA 09:14 while upgrading progress to 75% & merchant name
+        val merged = com.pixellive.bridge.engine.OrderStateReducer.reduce(
+            previous = accepted,
+            incoming = sentOutRaw,
+            rawText = "海王星辰(博印名邸店.隐形眼镜) 您的订单已送出，配送小哥正如脱缰的野马飞奔到您身边"
+        )
+        assertEquals(75, merged.progress)
+        assertEquals("海王星辰(博印名邸店.隐形眼镜)", merged.subText)
+        assertTrue(merged.contentText.contains("09:14"))
+
+        // Step 4: Rider at 3.8km with 19 min left MUST stay "配送中" (NOT "即将送达"!) and time progress ~20..38%
+        val farDelivering = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "",
+                text = "骑手配送中 距您3.8km 预计 09:14 送达"
+            ),
+            rule = meituanRule,
+            nowMillis = timeAt(8, 54)
+        )!!
+        assertEquals("配送中", farDelivering.stageLabel)
+        val virtualStart = com.pixellive.bridge.engine.OrderStateReducer.computeVirtualStartMillis(
+            stageProgress = 20,
+            etaMillis = timeAt(9, 14),
+            nowMillis = timeAt(8, 51)
+        )
+        val progAt854 = com.pixellive.bridge.engine.OrderStateReducer.computeTimeBasedProgress(
+            virtualStartMillis = virtualStart,
+            etaMillis = timeAt(9, 14),
+            nowMillis = timeAt(8, 54)
+        )
+        assertTrue("Expected time progress at 19m left to be 20..35%, was $progAt854", progAt854 in 20..35)
+
+        // Step 5: Rider within 500m promotes cleanly to "即将送达"
+        val nearArriving = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN,
+                title = "",
+                text = "骑手配送中 距您350米 预计 09:14 送达"
+            ),
+            rule = meituanRule,
+            nowMillis = timeAt(9, 12)
+        )!!
+        assertEquals("即将送达", nearArriving.stageLabel)
+    }
 }
