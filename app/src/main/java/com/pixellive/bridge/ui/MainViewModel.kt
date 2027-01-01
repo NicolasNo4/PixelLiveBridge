@@ -3,15 +3,31 @@ package com.pixellive.bridge.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pixellive.bridge.BuildConfig
 import com.pixellive.bridge.PixelLiveBridgeApp
 import com.pixellive.bridge.data.model.AppRuleConfig
 import com.pixellive.bridge.liveupdate.SimulationScenario
+import com.pixellive.bridge.update.AppUpdateChecker
+import com.pixellive.bridge.update.AppUpdateInfo
 import com.pixellive.bridge.util.PermissionHelper
 import com.pixellive.bridge.util.PermissionSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Int = 0,
+    val updateInfo: AppUpdateInfo? = null,
+    val showDialog: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val errorMessage: String? = null
+)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -31,6 +47,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _permissions = MutableStateFlow(PermissionHelper.snapshot(application))
     val permissions: StateFlow<PermissionSnapshot> = _permissions.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    init {
+        checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false, onMessage: ((String) -> Unit)? = null) {
+        if (_updateState.value.checking || _updateState.value.downloading) return
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(checking = true, errorMessage = null)
+            val result = AppUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            result.fold(
+                onSuccess = { info ->
+                    _updateState.value = _updateState.value.copy(
+                        checking = false,
+                        updateInfo = info,
+                        showDialog = if (!silent && info.isUpdateAvailable) true else _updateState.value.showDialog,
+                        errorMessage = null
+                    )
+                    if (!silent) {
+                        if (!info.isUpdateAvailable) {
+                            onMessage?.invoke("当前已是最新版本 (v${BuildConfig.VERSION_NAME})")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _updateState.value = _updateState.value.copy(
+                        checking = false,
+                        errorMessage = err.message
+                    )
+                    if (!silent) {
+                        onMessage?.invoke("检查更新失败：${err.message ?: "请检查网络连接"}（可尝试在浏览器查看 GitHub）")
+                    }
+                }
+            )
+        }
+    }
+
+    fun openUpdateDialog() {
+        val info = _updateState.value.updateInfo
+        if (info != null) {
+            _updateState.value = _updateState.value.copy(showDialog = true)
+        } else {
+            checkForUpdates(silent = false)
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (!_updateState.value.downloading) {
+            _updateState.value = _updateState.value.copy(showDialog = false)
+        }
+    }
+
+    fun downloadAndInstallUpdate(onMessage: (String) -> Unit) {
+        val current = _updateState.value
+        val info = current.updateInfo ?: return
+        if (current.downloading) return
+
+        // If already downloaded, launch installer immediately without re-downloading
+        val existingPath = current.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val file = File(existingPath)
+            if (file.exists() && file.length() > 100_000L) {
+                val launched = AppUpdateChecker.launchApkInstaller(app, file)
+                if (!launched) {
+                    onMessage("请在系统设置中允许「安装未知应用」，返回后再点一次即可安装")
+                }
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                downloading = true,
+                downloadProgress = 0,
+                errorMessage = null
+            )
+            val result = AppUpdateChecker.downloadApk(
+                context = app,
+                apkUrl = info.apkDownloadUrl,
+                versionTag = info.latestVersion,
+                onProgress = { pct ->
+                    _updateState.value = _updateState.value.copy(downloadProgress = pct)
+                }
+            )
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = { apkFile ->
+                        _updateState.value = _updateState.value.copy(
+                            downloading = false,
+                            downloadProgress = 100,
+                            downloadedApkPath = apkFile.absolutePath
+                        )
+                        val launched = AppUpdateChecker.launchApkInstaller(app, apkFile)
+                        if (!launched) {
+                            onMessage("安装包已下载完成！请先允许「安装未知应用」，返回后点击「立即安装」")
+                        }
+                    },
+                    onFailure = { err ->
+                        _updateState.value = _updateState.value.copy(
+                            downloading = false,
+                            errorMessage = err.message
+                        )
+                        onMessage("下载失败：${err.message ?: "网络异常"}，可改点「浏览器下载」")
+                    }
+                )
+            }
+        }
+    }
 
     fun refreshPermissions() {
         app.shizukuManager.refreshStatus()

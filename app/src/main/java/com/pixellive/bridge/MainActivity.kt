@@ -7,14 +7,33 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -23,6 +42,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,19 +51,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pixellive.bridge.ui.MainViewModel
+import com.pixellive.bridge.ui.UpdateUiState
 import com.pixellive.bridge.ui.home.HomeScreen
 import com.pixellive.bridge.ui.logs.LogsScreen
 import com.pixellive.bridge.ui.rules.RulesScreen
 import com.pixellive.bridge.ui.theme.PixelLiveBridgeTheme
+import com.pixellive.bridge.update.AppUpdateChecker
 import com.pixellive.bridge.util.PermissionHelper
 import kotlinx.coroutines.launch
 
@@ -88,6 +114,7 @@ private fun PixelLiveBridgeRoot(
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
     val shizukuBusy by viewModel.shizukuBusy.collectAsStateWithLifecycle()
     val scheduledTrips by viewModel.scheduledTrips.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     val currentTab = BridgeTab.entries[selectedTabIndex]
@@ -141,6 +168,17 @@ private fun PixelLiveBridgeRoot(
         }
     }
 
+    if (updateState.showDialog && updateState.updateInfo != null) {
+        AppUpdateDialog(
+            state = updateState,
+            onDownloadAndInstall = { viewModel.downloadAndInstallUpdate(onMessage = showMessage) },
+            onOpenBrowser = {
+                AppUpdateChecker.openInBrowser(context, updateState.updateInfo!!.apkDownloadUrl)
+            },
+            onDismiss = viewModel::dismissUpdateDialog
+        )
+    }
+
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -149,6 +187,51 @@ private fun PixelLiveBridgeRoot(
                         text = currentTab.title,
                         fontWeight = FontWeight.SemiBold
                     )
+                },
+                actions = {
+                    val hasNew = updateState.updateInfo?.isUpdateAvailable == true
+                    if (hasNew) {
+                        FilledTonalButton(
+                            onClick = viewModel::openUpdateDialog,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "发现新版本",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = updateState.updateInfo?.latestVersion ?: "更新",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = { viewModel.checkForUpdates(silent = false, onMessage = showMessage) },
+                            enabled = !updateState.checking,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            if (updateState.checking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("检查中", style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = "检查更新",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("检查更新", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors()
             )
@@ -254,4 +337,104 @@ private fun PixelLiveBridgeRoot(
             )
         }
     }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    state: UpdateUiState,
+    onDownloadAndInstall: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val info = state.updateInfo ?: return
+    val alreadyDownloaded = !state.downloadedApkPath.isNullOrBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = "发现新版本 ${info.latestVersion}",
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "当前版本：v${info.currentVersion}  →  最新版本：${info.latestVersion}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = info.releaseNotes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (state.downloading) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "正在下载安装包... ${state.downloadProgress}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { state.downloadProgress / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDownloadAndInstall,
+                enabled = !state.downloading
+            ) {
+                Text(
+                    when {
+                        state.downloading -> "下载中..."
+                        alreadyDownloaded -> "立即安装"
+                        else -> "应用内更新"
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = onOpenBrowser,
+                    enabled = !state.downloading
+                ) {
+                    Text("浏览器下载")
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    enabled = !state.downloading
+                ) {
+                    Text("稍后")
+                }
+            }
+        }
+    )
 }

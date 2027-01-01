@@ -394,6 +394,10 @@ class RuleEngine(
     }
 
     fun isMarketingNoise(fullText: String, isOngoing: Boolean): Boolean {
+        // Never treat a notification with a valid Chinese license plate as marketing noise
+        if (DEFAULT_PLATE_FALLBACK_REGEX.containsMatchIn(fullText)) {
+            return false
+        }
         if (MARKETING_NOISE_REGEX.containsMatchIn(fullText) &&
             !STRONG_ORDER_VERB_REGEX.containsMatchIn(fullText)
         ) {
@@ -547,19 +551,14 @@ class RuleEngine(
             )
         }
 
-        val matchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: return null
-        val extractedPlate = extractRegexFirst(fullText, rule.licensePlateRegex)
-        if (!extractedPlate.isNullOrBlank()) {
-            lastKnownLicensePlateByOrder[orderKey] = extractedPlate
-        }
-        val plate = extractedPlate ?: lastKnownLicensePlateByOrder[orderKey]
+        val rawExtractedPlate = extractRegexFirst(fullText, rule.licensePlateRegex)
+            ?: DEFAULT_PLATE_FALLBACK_REGEX.find(fullText)?.value
+        val extractedPlate = rawExtractedPlate
+            ?.replace(Regex("[·•\\-\\s]"), "")
+            ?.uppercase()
+            ?.takeIf { it.length in 7..8 }
 
         val extractedVehicle = extractVehicleInfo(fullText)
-        if (!extractedVehicle.isNullOrBlank()) {
-            lastKnownVehicleInfoByOrder[orderKey] = extractedVehicle
-        }
-        val vehicleInfo = extractedVehicle ?: lastKnownVehicleInfoByOrder[orderKey]
-
         val eta = EtaTimeParser.extractEta(
             text = fullText,
             etaTimeRegexPattern = rule.etaTimeRegex,
@@ -568,6 +567,30 @@ class RuleEngine(
             timeZone = timeZone
         )
         val distance = EtaTimeParser.extractDistance(fullText, rule.distanceRegex)
+
+        val matchedStage = matchHighestPriorityStage(fullText, rule.stages) ?: run {
+            // Fallback: many real Didi notifications only show "粤B·12345 白色丰田雷凌 / 预计3分钟到达"
+            // without explicitly saying "司机已接单". If a valid license plate + ride clue is present,
+            // classify as pickup stage instead of silently dropping!
+            if (extractedPlate != null && (distance != null || eta != null || extractedVehicle != null || RIDE_FALLBACK_HINT_REGEX.containsMatchIn(fullText))) {
+                rule.stages.firstOrNull { it.id == "ride_pickup" }
+                    ?: rule.stages.firstOrNull { it.progress in 30..60 }
+                    ?: return null
+            } else {
+                return null
+            }
+        }
+
+        if (!extractedPlate.isNullOrBlank()) {
+            lastKnownLicensePlateByOrder[orderKey] = extractedPlate
+        }
+        val plate = extractedPlate ?: lastKnownLicensePlateByOrder[orderKey]
+
+        if (!extractedVehicle.isNullOrBlank()) {
+            lastKnownVehicleInfoByOrder[orderKey] = extractedVehicle
+        }
+        val vehicleInfo = extractedVehicle ?: lastKnownVehicleInfoByOrder[orderKey]
+
         val isTerminal = matchedStage.progress >= 100
         if (isTerminal) {
             lastKnownLicensePlateByOrder.remove(orderKey)
@@ -719,16 +742,22 @@ class RuleEngine(
         private val MERCHANT_BRACKET_REGEX = Regex("""【([^】]{2,16})】""")
         private val MERCHANT_STORE_REGEX = Regex("""([\u4e00-\u9fa5A-Za-z0-9]{2,10}(?:\([^)]{2,8}\))?)已接单""")
         private val MARKETING_NOISE_REGEX = Regex(
-            """(红包|神券|满减|立减|限时|签到|活动|特惠|免费领|大额券|邀请好友|借钱|买菜|拼好饭广告|优惠券|返现|下单立省|外卖节|领券)"""
+            """(红包|神券|满减|立减|限时|签到|活动|特惠活动|限时特惠|特惠券|免费领|大额券|邀请好友|借钱|买菜|拼好饭广告|优惠券|返现|下单立省|外卖节|领券)"""
         )
         private val STRONG_ORDER_VERB_REGEX = Regex(
-            """(骑手|司机|上车点|备餐|出餐|取餐|配送中|正赶往|已到达|已送达|行程中|已接单|距您|已取消|已退款)"""
+            """(骑手|司机|师傅|上车点|备餐|出餐|取餐|配送中|正赶往|正赶来|已到达|已送达|行程中|已接单|距您|距离您|已取消|已退款|正在呼叫|呼叫中|派单中|为您派单|快车|专车|顺风车|出租车)"""
         )
         private val ORDER_LIFECYCLE_VERB_REGEX = Regex(
-            """(接单|出餐|备餐|取餐|配送|送达|呼叫|赶来|到达|上车|行程|取消|派单|骑手|司机|距您|退款|已完成|下单|更换司机|改派)"""
+            """(接单|出餐|备餐|取餐|配送|送达|呼叫|赶来|到达|上车|行程|取消|派单|骑手|司机|师傅|距您|距离您|退款|已完成|下单|更换司机|改派|放至|外卖柜|支付|快车|专车)"""
         )
         private val ORDER_CANCELLED_REGEX = Regex(
             """(订单已取消|已取消订单|行程已取消|已退单|退款成功|订单已退款|订单关闭)"""
+        )
+        private val DEFAULT_PLATE_FALLBACK_REGEX = Regex(
+            """[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][·•\-\s]?[A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳]"""
+        )
+        private val RIDE_FALLBACK_HINT_REGEX = Regex(
+            """(距您|距离|分钟|上车|到达|快车|专车|出租车|顺风车|师傅|司机|接驾|行程|预计|候车)"""
         )
     }
 }

@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- Request ignoring battery optimizations for reliable background bridging -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- In-app GitHub Releases update check & APK installer -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Optional on-device SMS & Calendar parsing for 12306 train tickets & Ctrip/airline flights -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
@@ -20,8 +23,10 @@
         <package android:name="com.autonavi.minimap" />
         <package android:name="com.autonavi.amapauto" />
         <package android:name="com.sankuai.meituan" />
+        <package android:name="com.sankuai.meituan.takeoutnew" />
         <package android:name="me.ele" />
         <package android:name="com.sdu.didi.psnger" />
+        <package android:name="com.didiglobal.passenger" />
         <package android:name="com.MobileTicket" />
         <package android:name="ctrip.android.view" />
         <package android:name="com.umetrip.android.msky.app" />
@@ -49,6 +54,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- FileProvider for secure in-app APK update installation -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Shizuku binder provider -->
         <provider

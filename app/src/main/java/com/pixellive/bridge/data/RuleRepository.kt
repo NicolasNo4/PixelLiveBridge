@@ -49,8 +49,8 @@ class RuleRepository(context: Context) {
         val defaultsByPkg = DefaultRules.createDefaultConfig().apps.associateBy { it.packageName }
         val upgradedApps = loaded.apps.map { existing ->
             val def = defaultsByPkg[existing.packageName]
-            if (def != null && existing.packageName == TargetPackages.AMAP) {
-                // Upgrade Amap keywords and HUD regexes while preserving user toggles & brand color
+            if (def != null) {
+                // Upgrade stage keywords, dotted license plate regex & distance regex while preserving user toggles & brand color
                 def.copy(
                     enabled = existing.enabled,
                     brandColorHex = existing.brandColorHex,
@@ -58,8 +58,6 @@ class RuleRepository(context: Context) {
                     hideStrategy = existing.hideStrategy,
                     snoozeDurationMinutes = existing.snoozeDurationMinutes
                 )
-            } else if (def != null) {
-                existing.copy(etaTimeRegex = def.etaTimeRegex)
             } else {
                 existing
             }
@@ -70,8 +68,9 @@ class RuleRepository(context: Context) {
     private fun ensureAllTargetAppsPresent(loaded: BridgeRulesConfig): BridgeRulesConfig {
         val defaults = DefaultRules.createDefaultConfig()
         val existingByPkg = loaded.apps.associateBy { it.packageName }
+        val corePkgs = defaults.apps.map { it.packageName }.toSet()
         val mergedApps = defaults.apps.map { def -> existingByPkg[def.packageName] ?: def } +
-            loaded.apps.filter { it.packageName !in TargetPackages.ALL }
+            loaded.apps.filter { it.packageName !in corePkgs }
         return loaded.copy(apps = mergedApps)
     }
 
@@ -82,7 +81,17 @@ class RuleRepository(context: Context) {
     }
 
     fun getRuleForPackage(packageName: String): AppRuleConfig? {
-        return _config.value.apps.firstOrNull { it.packageName == packageName }
+        _config.value.apps.firstOrNull { it.packageName == packageName }?.let { return it }
+        // Seamless alias for standalone Meituan Takeout app (美团外卖) & Didi Global
+        return when (packageName) {
+            TargetPackages.MEITUAN_TAKEOUT ->
+                _config.value.apps.firstOrNull { it.packageName == TargetPackages.MEITUAN }
+                    ?.copy(packageName = TargetPackages.MEITUAN_TAKEOUT, displayName = "美团外卖")
+            TargetPackages.DIDI_GLOBAL ->
+                _config.value.apps.firstOrNull { it.packageName == TargetPackages.DIDI }
+                    ?.copy(packageName = TargetPackages.DIDI_GLOBAL, displayName = "滴滴出行")
+            else -> null
+        }
     }
 
     fun updateAppRule(updated: AppRuleConfig) {
@@ -122,6 +131,6 @@ class RuleRepository(context: Context) {
 
     companion object {
         private const val CONFIG_FILE_NAME = "rules_config.json"
-        private const val CURRENT_SCHEMA_VERSION = 3
+        private const val CURRENT_SCHEMA_VERSION = 4
     }
 }

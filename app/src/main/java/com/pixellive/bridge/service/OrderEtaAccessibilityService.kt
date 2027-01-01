@@ -24,6 +24,8 @@ class OrderEtaAccessibilityService : AccessibilityService() {
 
     private var lastReadWindowSignature: String? = null
     private var lastReadTimestampMillis: Long = 0L
+    private var lastOrderSnapshot: String = ""
+    private var lastOrderLogMillis: Long = 0L
     private var lastAmapReadMillis: Long = 0L
     private var lastAmapLogMillis: Long = 0L
     private var lastArrowCaptureMillis: Long = 0L
@@ -60,13 +62,30 @@ class OrderEtaAccessibilityService : AccessibilityService() {
 
     private val orderPackages = setOf(
         TargetPackages.MEITUAN,
+        TargetPackages.MEITUAN_TAKEOUT,
         TargetPackages.ELEME,
-        TargetPackages.DIDI
+        TargetPackages.DIDI,
+        TargetPackages.DIDI_GLOBAL
     )
 
-    private val orderPageHints = listOf(
-        "预计", "送达", "骑手", "配送", "备餐",
-        "司机", "上车点", "行程中", "距您", "接驾", "车牌"
+    private val didiPlateRegex = Regex(
+        """[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼使领][A-Z][·•\-\s]?[A-HJ-NP-Z0-9]{4,5}[A-HJ-NP-Z0-9挂学警港澳]"""
+    )
+
+    private val didiRideClueRegex = Regex(
+        """(距您|距离|分钟|上车点|接驾|赶来|到达|行程|安全|快车|专车|出租车|顺风车|师傅|司机|候车)"""
+    )
+
+    private val didiActiveOrderPhraseRegex = Regex(
+        """(正在为您呼叫|正在呼叫|正在为您派单|为您派单|司机已接单|师傅已接单|正赶向上车点|正赶来|已到达上车点|请尽快上车|等待您上车|等您上车|正在前往目的地|行程中|安全守护中|已到达目的地)"""
+    )
+
+    private val deliveryActiveStatusRegex = Regex(
+        """(商家已接单|正在备餐|商家备餐中|备餐中|等待骑手接单|骑手已接单|骑手正赶往商家|骑手已到店|骑手已取餐|骑手正在送货|骑手正在配送|正在配送|配送中|正在为您配送|骑手距您|预计.{0,8}送达|商品已送达|订单已送达|已放至|已放入外卖柜)"""
+    )
+
+    private val deliveryOrderPageAnchorRegex = Regex(
+        """(联系骑手|致电骑手|联系商家|催单|订单详情|订单信息|修改地址|申请售后|订单号|预计送达|送达时间|实时位置|取餐码|打赏骑手)"""
     )
 
     private val navPageHints = listOf(
@@ -111,33 +130,69 @@ class OrderEtaAccessibilityService : AccessibilityService() {
             lastDetectedArrowManeuver = NavigationManeuver.UNKNOWN
         }
 
-        // 2. Delivery / Ride single-shot order page ETA supplement
+        // 2. Delivery (Meituan / Meituan Takeout / Ele.me) & Ride-Hailing (Didi) active order page reader.
+        // Works BOTH to bootstrap a Live Update when Pixel receives NO push notification from Didi/Meituan,
+        // AND to dynamically update plate/ETA/distance as the order progresses on screen!
         if (pkg !in orderPackages) {
             lastReadWindowSignature = null
+            lastOrderSnapshot = ""
             return
         }
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        if (app.stateStore.findActiveTaskByPackage(pkg) == null) return
+        val isWindowEvent = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        if (!isWindowEvent) return
 
-        val className = event.className?.toString().orEmpty()
-        val windowSignature = "$pkg|$className|${event.windowId}"
         val now = System.currentTimeMillis()
-        if (windowSignature == lastReadWindowSignature && (now - lastReadTimestampMillis) < 10_000L) {
-            return
-        }
+        if ((now - lastReadTimestampMillis) < ORDER_PAGE_THROTTLE_MS) return
 
         val root = rootInActiveWindow ?: return
-        val collected = LinkedHashSet<String>(64)
-        collectVisibleTextsBounded(root, collected, includeDirectionIds = false, maxNodes = 200)
+        if (root.packageName?.toString() != pkg) return
+
+        val collected = LinkedHashSet<String>(80)
+        collectVisibleTextsBounded(root, collected, includeDirectionIds = false, maxNodes = 260)
+        if (collected.isEmpty()) return
 
         val snapshot = collected.joinToString(" ")
-        if (orderPageHints.none { snapshot.contains(it) }) {
-            return
-        }
+        if (snapshot == lastOrderSnapshot) return
 
-        lastReadWindowSignature = windowSignature
+        val isDidi = pkg == TargetPackages.DIDI || pkg == TargetPackages.DIDI_GLOBAL
+        val isValidActiveOrderScreen = if (isDidi) {
+            didiActiveOrderPhraseRegex.containsMatchIn(snapshot) ||
+                (didiPlateRegex.containsMatchIn(snapshot) && didiRideClueRegex.containsMatchIn(snapshot))
+        } else {
+            deliveryActiveStatusRegex.containsMatchIn(snapshot) &&
+                deliveryOrderPageAnchorRegex.containsMatchIn(snapshot)
+        }
+        if (!isValidActiveOrderScreen) return
+
         lastReadTimestampMillis = now
-        app.coordinator.enrichActiveOrderFromPage(pkg, snapshot)
+        lastOrderSnapshot = snapshot
+        val posted = app.coordinator.bootstrapOrUpdateOrderFromPage(pkg, snapshot)
+
+        if (posted && (now - lastOrderLogMillis) >= 6_000L) {
+            lastOrderLogMillis = now
+            val label = when (pkg) {
+                TargetPackages.DIDI, TargetPackages.DIDI_GLOBAL -> "滴滴出行 (订单页实时同步)"
+                TargetPackages.MEITUAN_TAKEOUT -> "美团外卖 (订单页实时同步)"
+                TargetPackages.MEITUAN -> "美团 (订单页实时同步)"
+                TargetPackages.ELEME -> "饿了么 (订单页实时同步)"
+                else -> "$pkg (订单页同步)"
+            }
+            app.stateStore.recordLog(
+                timestampMillis = now,
+                packageName = pkg,
+                appDisplayName = label,
+                title = collected.take(3).joinToString(" "),
+                text = snapshot.take(260),
+                subText = "Accessibility Order Sync",
+                bigText = snapshot.take(400),
+                channelId = "a11y_order",
+                isOngoing = true,
+                extras = mapOf("source" to "OrderEtaAccessibilityService", "nodeCount" to collected.size.toString()),
+                parseSummary = "已从订单页同步/创建实况卡片（解决 Pixel 无推送问题）",
+                matched = true
+            )
+        }
     }
 
     private fun scanAllAmapWindows(app: PixelLiveBridgeApp, event: AccessibilityEvent?) {
@@ -471,6 +526,7 @@ class OrderEtaAccessibilityService : AccessibilityService() {
     companion object {
         private const val AMAP_THROTTLE_MS = 1_000L
         private const val BG_AMAP_POLL_MS = 1_500L
+        private const val ORDER_PAGE_THROTTLE_MS = 2_200L
         private const val ARROW_RETRY_THROTTLE_MS = 1_000L
         private const val ARROW_CAPTURE_THROTTLE_MS = 2_200L
     }

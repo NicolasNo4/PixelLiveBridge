@@ -2,13 +2,13 @@
 
 [![Android 16+](https://img.shields.io/badge/Android-16%2B%20(API%2036)-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/16/features/progress-centric-notifications)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose%20%2B%20Material%203-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![Version](https://img.shields.io/badge/Release-v2.1.0-1A73E8)](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
-[![APK Size](https://img.shields.io/badge/APK-2.5%20MB%20%E5%85%8D%20Root-00C853)](https://github.com/NicolasNo4/PixelLiveBridge/raw/main/PixelLiveBridge.apk)
+[![Version](https://img.shields.io/badge/Release-v2.2.0-1A73E8)](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
+[![APK Size](https://img.shields.io/badge/APK-2.6%20MB%20%E5%85%8D%20Root-00C853)](https://github.com/NicolasNo4/PixelLiveBridge/raw/main/PixelLiveBridge.apk)
 
 **Pixel Live Bridge** 是一款专为 **Pixel / Android 16+（API 36）** 打造的**免 Root 实况通知桥接器**（推荐配合 Shizuku 一键配置）。  
-它实时监听 **高德地图（手机版 + 车机版官方广播）、滴滴出行、美团外卖、饿了么** 以及 **铁路 12306 / 携程旅行 / 航司航班**，将国内主流出行、外卖与高铁/航班行程转译为 **Android 16 原生 Live Updates（`Notification.ProgressStyle`）**，直接在 **状态栏胶囊、锁屏顶部、下拉通知栏置顶** 展示。
+它实时监听 **高德地图（手机版 + 车机版官方广播）、滴滴出行、美团 / 美团外卖独立版、饿了么** 以及 **铁路 12306 / 携程旅行 / 航司航班**，将国内主流出行、外卖与高铁/航班行程转译为 **Android 16 原生 Live Updates（`Notification.ProgressStyle`）**，直接在 **状态栏胶囊、锁屏顶部、下拉通知栏置顶** 展示。
 
-> ### 📦 立即下载安装（v2.1.0 · 精简签名 Release APK）
+> ### 📦 立即下载安装（v2.2.0 · 精简签名 Release APK）
 > - **一键直接下载**：👉 **[点击下载 PixelLiveBridge.apk](https://github.com/NicolasNo4/PixelLiveBridge/raw/main/PixelLiveBridge.apk)**
 > - **GitHub 文件页**：[查看 PixelLiveBridge.apk](https://github.com/NicolasNo4/PixelLiveBridge/blob/main/PixelLiveBridge.apk)
 
@@ -16,24 +16,22 @@
 
 ---
 
-## ✨ v2.1.0 核心特性
+## ✨ v2.2.0 核心特性
+
+### 🚗 滴滴出行 & 🛵 美团 / 美团外卖独立版 / 饿了么：双通道保底 + 防坑状态机
+- **彻底解决 Pixel 上滴滴 / 美团“不弹实况通知”问题（v2.2.0 重点修复）**：
+  - **双通道保底（推送 + 订单页自动拉起）**：Pixel 缺少国内厂商推送通道且 App 在前台常抑制通知，现已打通无障碍订单页直接建卡——即使滴滴/美团没发系统推送，只要打开打车页或外卖订单页，自动触发并实时同步 Android 16 实况卡片（首页/菜单页零误触）。
+  - **补齐「美团外卖」独立版包名（`com.sankuai.meituan.takeoutnew`）** 与滴滴国际/多版本包名。
+  - **修复滴滴带点车牌（`京A·D88666`）、“特惠快车”防误杀与高频文案全覆盖**（如无“司机已接单”字样仅含车牌+分钟数的精简通知也能精准识别）。
+- **`OrderStateReducer` 防坑状态机（零假推算）**：字段粘性合并（绝不刷丢置顶车牌）、单调递增防乱序、滴滴换司机自动重置、丢推送 TTL 自动自毁、取消单 15 秒快清、营销黑名单拦截。
+- **视觉精雕**：滴滴置顶车牌 + 右侧 **无边框 3/4 实车颜色/车型模型**；美团/饿了么分阶段切换 **小店铺 → 厨师帽炖锅 → 卡通骑手骑电瓶车 → 绿勾外卖袋**。
 
 ### 🧭 高德地图双通道：车机版官方广播（锁屏 100% 真·实时 + 车道线）& 手机版共存
-- **高德车机版（AMap Auto）官方广播通道（新增，免 Root 锁屏真解）**：
+- **高德车机版（AMap Auto）官方广播通道（免 Root 锁屏真解）**：
   - 自动监听高德地图车机版（`com.autonavi.amapauto`，可与手机版共存）的官方标准明文广播 `AUTONAVI_STANDARD_BROADCAST_SEND`，**切后台与完全息屏锁屏状态下均 100% 持续实时刷新**！
   - 直接读取官方转向编号 `ICON`（零误判）、下个路口精确米数 `SEG_REMAIN_DIS`、**真实车道线方向指引（如 `元庆路 · [↰] ↑ ↑ ↱`）**、总里程精确进度与实时 TMC 路况光柱，退出导航即刻自动清除。
 - **高德手机版（`com.autonavi.minimap`）深度适配**：
-  - 车机 HUD 风格遥测行 `123公里 2时38分 · 18:09到`（无电量、无冗余词），支持前台与后台悬浮窗/画中画抓取、右侧真实路况光柱采样、步行纯蓝进度条。
-- **绝不造假推算**：所有距离、时间与进度均 100% 来自高德真实数据，绝不按时间盲目倒减。
-
-### 🚗 滴滴出行 & 🛵 美团 / 饿了么：防坑状态机 + 锁屏真实推送
-- **全新 `OrderStateReducer` 防坑状态机（零假推算）**：
-  - **字段粘性合并（Sticky Merge）**：后续简短通知不含车牌号、车型或商家名时自动保留历史有效字段，绝不把置顶车牌刷丢。
-  - **单调递增防乱序 + 换司机自动重置**：拦截网络延迟导致的旧阶段通知回退；滴滴检测到「更换司机 / 重新派单」或出现新车牌号时自动重置并刷新新车牌。
-  - **丢推送 TTL 自毁兜底 & 取消单快清**：正常送达/到达自动清理，取消/退款单 15 秒快速清除；即便最后一条推送被吞，超时（`ETA + 30 分钟` 或 45 分钟无更新）自动清卡不残留。
-  - **营销噪音前置黑名单**：自动拦截红包/神券/满减/借钱/签到等推广通知。
-- **锁屏与后台全程真实刷新** + **Shizuku 一键保活 9 款 App**（含高德车机版）。
-- **视觉精雕**：滴滴置顶车牌 + 右侧 **无边框 3/4 实车颜色/车型模型**；美团/饿了么分阶段切换 **小店铺 → 厨师帽炖锅 → 卡通骑手骑电瓶车 → 绿勾外卖袋**。
+  - 车机 HUD 风格遥测行 `123公里 2时38分 · 18:09到`（无电量、无冗余词），支持前台与后台悬浮窗/画中画抓取、右侧真实路况光柱采样、步行纯蓝进度条，绝不造假推算。
 
 ### 🚄 铁路 12306 车票 & 携程 / 航司航班两阶段实况
 - **四路无感自动捕获**：出票/改签/退票短信实时捕获与扫描 + 12306/携程/航旅纵横/飞常准通知补全检票口/登机口 + 系统日历同步 + 粘贴文本导入。
@@ -41,7 +39,8 @@
   - **出发前 5 小时 ～ 1 小时**：静默浮现铁路蓝 / 航空蓝详细卡片；
   - **出发前最后 1 小时**：切换高饱和 **琥珀橙**（最后 20 分钟 **朱红冲刺**）+ **发光检票口/登机口大号标牌** + 状态栏倒计时胶囊 + 轻震提醒一次；出发后 15 分钟自动清除。
 
-### 🛡️ Android 16 原生特性 & 防打扰
+### 🛡️ Android 16 原生特性、应用内检查更新 & 防打扰
+- **应用内检查更新（新增）**：顶栏自动静默检测 GitHub Releases 新版本，支持手动点击「检查更新」、查看更新日志、**应用内带进度条一键下载并调起安装**（同时提供浏览器下载兜底）。
 - 原生接入 `POST_PROMOTED_NOTIFICATIONS`、`Notification.ProgressStyle`、`setShortCriticalText`、`setRequestPromotedOngoing` 与 `setPublicVersion`（锁屏与下拉栏同款呈现）。
 - `setDeleteIntent` 防打扰：手动划掉实况卡片后，在阶段未变化前不重复弹出；点击卡片直接回跳原 App。
 - 每款应用可独立开关「转译后自动隐藏原通知」。

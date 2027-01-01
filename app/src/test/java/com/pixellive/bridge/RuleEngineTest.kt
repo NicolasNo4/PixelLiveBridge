@@ -585,4 +585,79 @@ class RuleEngineTest {
         assertFalse(com.pixellive.bridge.engine.OrderStateReducer.isOrderExpired(staleTask, timeAt(18, 45)))
         assertTrue(com.pixellive.bridge.engine.OrderStateReducer.isOrderExpired(staleTask, timeAt(18, 55)))
     }
+
+    @Test
+    fun didiAndMeituan_realWorldWordingDottedPlateAndTakeoutStandalone() {
+        val now = timeAt(19, 0)
+        val localEngine = RuleEngine(tz)
+        val didiRule = DefaultRules.didiRule()
+
+        // 1. Didi "特惠快车" must NOT be killed by marketing noise filter
+        val tehui = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "特惠快车正在呼叫",
+                text = "正在为您派单，预计1分钟内应答"
+            ),
+            rule = didiRule,
+            nowMillis = now
+        )
+        assertNotNull(tehui)
+        assertEquals(15, tehui!!.progress)
+
+        // 2. Real Didi dotted plate ("粤B·12345") without explicit "司机已接单" still matches pickup!
+        val dottedPlate = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.DIDI,
+                title = "粤B·12345 白色丰田雷凌",
+                text = "预计3分钟到达，距您 800米"
+            ),
+            rule = didiRule,
+            nowMillis = now + 60_000L
+        )
+        assertNotNull(dottedPlate)
+        assertEquals("粤B12345", dottedPlate!!.licensePlate)
+        assertTrue(dottedPlate.title.startsWith("粤B·12345"))
+        assertEquals(45, dottedPlate.progress)
+
+        // 3. Standalone Meituan Takeout app (com.sankuai.meituan.takeoutnew) wording
+        val takeoutRule = DefaultRules.meituanRule().copy(
+            packageName = TargetPackages.MEITUAN_TAKEOUT,
+            displayName = "美团外卖"
+        )
+        val preparing = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN_TAKEOUT,
+                title = "骑手已到店",
+                text = "【喜茶(三里屯店)】正在出餐，预计 19:35 送达"
+            ),
+            rule = takeoutRule,
+            nowMillis = now
+        )
+        assertNotNull(preparing)
+        assertEquals(45, preparing!!.progress)
+        assertEquals("喜茶(三里屯店)", preparing.merchantName)
+
+        val delivered = localEngine.parse(
+            input = raw(
+                pkg = TargetPackages.MEITUAN_TAKEOUT,
+                title = "已放入外卖柜",
+                text = "餐品已放至2号外卖柜，请及时取餐"
+            ),
+            rule = takeoutRule,
+            nowMillis = now + 1800_000L
+        )
+        assertNotNull(delivered)
+        assertEquals(100, delivered!!.progress)
+        assertTrue(delivered.isTerminal)
+    }
+
+    @Test
+    fun appUpdateChecker_comparesSemverCorrectly() {
+        assertTrue(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.2.1", "2.2.0"))
+        assertTrue(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.10.0", "2.2.0"))
+        assertTrue(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("3.0.0", "2.9.9"))
+        assertFalse(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.2.0", "2.2.0"))
+        assertFalse(com.pixellive.bridge.update.AppUpdateChecker.isNewerVersion("v2.1.9", "2.2.0"))
+    }
 }

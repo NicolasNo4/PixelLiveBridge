@@ -104,11 +104,11 @@ class ShizukuManager(private val context: Context) {
             OrderEtaAccessibilityService::class.java
         ).flattenToString()
 
-        val packagesToWhitelist = listOf(pkg, TargetPackages.AMAP_AUTO) + TargetPackages.ALL.toList() + listOf(
+        val packagesToWhitelist = (listOf(pkg, TargetPackages.AMAP_AUTO) + TargetPackages.ALL.toList() + listOf(
             TargetPackages.RAILWAY_12306,
             TargetPackages.CTRIP,
             TargetPackages.UMETRIP
-        )
+        )).distinct()
         val whitelistCmds = packagesToWhitelist.joinToString("; ") { target ->
             "dumpsys deviceidle whitelist +$target >/dev/null 2>&1 || true; " +
                 "appops set $target RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true; " +
@@ -118,6 +118,7 @@ class ShizukuManager(private val context: Context) {
         val shellScript = buildString {
             append("appops set $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true; ")
             append("appops set $pkg SCHEDULE_EXACT_ALARM allow 2>/dev/null || true; ")
+            append("appops set $pkg REQUEST_INSTALL_PACKAGES allow 2>/dev/null || true; ")
             append("pm grant $pkg android.permission.POST_NOTIFICATIONS 2>/dev/null || true; ")
             append("pm grant $pkg android.permission.READ_SMS 2>/dev/null || true; ")
             append("pm grant $pkg android.permission.RECEIVE_SMS 2>/dev/null || true; ")

@@ -184,8 +184,44 @@ class LiveBridgeCoordinator(
     }
 
     /**
-     * Phase 2 optional AccessibilityService hook: enriches the active delivery/ride Live Update
-     * with precise ETA and distance read once when the user opens the order page.
+     * Phase 2 AccessibilityService hook: bootstraps a brand-new Live Update OR updates an existing
+     * Didi / Meituan / Meituan Takeout / Ele.me Live Update directly from the active order screen.
+     * Solves the critical Pixel issue where Didi & Meituan suppress push notifications while in-app
+     * or fail to deliver background pushes without domestic OEM push frameworks (MiPush/HMS).
+     */
+    fun bootstrapOrUpdateOrderFromPage(packageName: String, pageText: String): Boolean {
+        val rule = ruleRepository.getRuleForPackage(packageName) ?: return false
+        if (!rule.enabled) return false
+
+        val nowMillis = System.currentTimeMillis()
+        val syntheticInput = RawNotificationInput(
+            packageName = packageName,
+            notificationKey = "$packageName:a11y_order",
+            notificationId = 0,
+            tag = "a11y_order",
+            title = "",
+            text = "",
+            subText = "",
+            bigText = "",
+            infoText = "",
+            remoteViewTexts = listOf(pageText),
+            channelId = "a11y_order",
+            category = "progress",
+            isOngoing = true,
+            postTimeMillis = nowMillis
+        )
+        val result = handleIncomingNotification(
+            input = syntheticInput,
+            originalContentIntent = stateStore.getOriginalContentIntent("${rule.packageName}:${if (rule.category == AppCategory.RIDE_HAILING) "ride" else "active"}"),
+            isSimulation = false
+        )
+        if (result.posted) return true
+        return enrichActiveOrderFromPage(packageName, pageText)
+    }
+
+    /**
+     * Enriches an already-active delivery/ride Live Update with precise ETA, distance, plate,
+     * and vehicle info read from the order page when no explicit stage keyword matched.
      */
     fun enrichActiveOrderFromPage(packageName: String, pageText: String): Boolean {
         val rule = ruleRepository.getRuleForPackage(packageName) ?: return false
@@ -210,7 +246,7 @@ class LiveBridgeCoordinator(
             return false
         }
 
-        val finalPlate = extractedPlate ?: latest.licensePlate
+        val finalPlate = extractedPlate?.replace(Regex("[·•\\-\\s]"), "")?.uppercase() ?: latest.licensePlate
         val finalVehicle = extractedVehicle ?: latest.vehicleInfo
         val formattedPlate = finalPlate?.let { p ->
             val clean = p.replace("·", "").replace(" ", "")
